@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request, session
 from config.db import get_db_connection
 
 
+import scope
 volunteer_bp = Blueprint("volunteers", __name__)
 
 MANAGER_ROLES = {"admin", "coordinator"}
@@ -337,7 +338,7 @@ def get_volunteer_locations():
                 ORDER BY location_name
             """)
 
-            locations = cursor.fetchall()
+            locations = scope.restrict(cursor.fetchall(), "location_id")
 
         return jsonify({
             "success": True,
@@ -449,9 +450,16 @@ def get_volunteers():
 
             if selected_location_id is not None:
 
-                query += " WHERE v.location_id = %s"
+                # An area also includes volunteers based at its
+                # operational sites (home bases, camps, shelters).
+                query += """
+                    WHERE (
+                        v.location_id = %s
+                        OR l.parent_location_id = %s
+                    )
+                """
 
-                parameters.append(selected_location_id)
+                parameters.extend([selected_location_id, selected_location_id])
 
             query += " ORDER BY v.registered_at DESC"
 
@@ -476,6 +484,9 @@ def get_volunteers():
 
                 location_summary = []
 
+
+        volunteers = scope.restrict(volunteers, "location_id")
+        location_summary = scope.restrict(location_summary, "location_id")
 
         return jsonify({
             "success": True,
@@ -1026,15 +1037,26 @@ def get_assignments():
 
             if selected_location_id is not None:
 
-                query += " WHERE d.location_id = %s"
+                query += """
+                    WHERE (
+                        d.location_id = %s
+                        OR d.disaster_id IN (
+                            SELECT da.disaster_id
+                            FROM disaster_areas AS da
+                            WHERE da.location_id = %s
+                        )
+                    )
+                """
 
-                parameters.append(selected_location_id)
+                parameters.extend([selected_location_id, selected_location_id])
 
             query += " ORDER BY a.assigned_at DESC"
 
             cursor.execute(query, tuple(parameters))
 
             assignments = cursor.fetchall()
+
+        assignments = scope.restrict(assignments, "disaster_id")
 
         return jsonify({
             "success": True,
@@ -1222,15 +1244,29 @@ def add_assignment():
                 }), 400
 
 
-            # CRITICAL LOCATION VALIDATION.
-            if int(volunteer["location_id"]) != int(disaster["location_id"]):
+            # AREA VALIDATION (Module 3 model): the volunteer's area
+            # (their location, or that location's parent area) must be
+            # one of the disaster's affected areas.
+            cursor.execute("""
+                SELECT 1
+                FROM locations AS vl
+                WHERE vl.location_id = %s
+                  AND COALESCE(vl.parent_location_id, vl.location_id) IN (
+                        SELECT da.location_id
+                        FROM disaster_areas AS da
+                        WHERE da.disaster_id = %s
+                      )
+                LIMIT 1
+            """, (volunteer["location_id"], disaster_id))
+
+            if not cursor.fetchone():
 
                 return jsonify({
                     "success": False,
                     "message": (
-                        "Volunteer and disaster must belong to the same "
-                        "location. Select a volunteer registered in the "
-                        "affected disaster area."
+                        "This volunteer is not based in an area affected "
+                        "by this disaster. Select a volunteer registered "
+                        "in one of the disaster's affected areas."
                     )
                 }), 400
 

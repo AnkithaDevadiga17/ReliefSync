@@ -18,8 +18,9 @@ import "./Allocations.css";
 
 
 const emptyForm = {
-  location_id: "",
   disaster_id: "",
+  area_id: "",
+  destination: "",
   resource_id: "",
   quantity_allocated: "",
   notes: ""
@@ -52,6 +53,15 @@ function formatDate(value) {
     hour: "2-digit",
     minute: "2-digit"
   });
+
+}
+
+
+function disasterLabel(disaster) {
+
+  return `#${disaster.disaster_id} ${disaster.disaster_type} - ` +
+    `${disaster.location_name || "Unknown area"} ` +
+    `(${disaster.severity}, ${disaster.status})`;
 
 }
 
@@ -94,13 +104,18 @@ function Allocations() {
 
   const [allocations, setAllocations] = useState([]);
 
+  const [shelters, setShelters] = useState([]);
+
 
   // ----------------------------------------
-  // LOCATION FILTER
+  // DISASTER AND AFFECTED AREA FILTER
   // ----------------------------------------
 
-  const [selectedLocationId, setSelectedLocationId] =
-    useState(isCoordinator ? "" : "All");
+  //   selectedDisasterId: "" (nothing chosen), "all", or a disaster id
+  //   selectedAreaId:     "All" or an affected-area id
+  const [selectedDisasterId, setSelectedDisasterId] = useState("");
+
+  const [selectedAreaId, setSelectedAreaId] = useState("All");
 
 
   // ----------------------------------------
@@ -139,35 +154,69 @@ function Allocations() {
 
 
   // ----------------------------------------
-  // LOAD ALLOCATIONS AND INVENTORY
+  // LOAD ALLOCATIONS FOR THE CURRENT SELECTION
   // ----------------------------------------
 
-  const loadScopeData = async (locationId) => {
+  const loadAllocations = async (disasterId, areaId) => {
 
-    const scoped = locationId && locationId !== "All";
+    if (!disasterId) {
 
-    const allocationEndpoint = scoped
-      ? `/allocations?location_id=${encodeURIComponent(locationId)}`
-      : "/allocations";
+      setAllocations([]);
 
-    const resourceEndpoint = scoped
-      ? `/resources?location_id=${encodeURIComponent(locationId)}`
-      : "/resources";
+      return;
+    }
+
+    const params = [];
+
+    if (disasterId !== "all") {
+      params.push(`disaster_id=${encodeURIComponent(disasterId)}`);
+    }
+
+    if (areaId && areaId !== "All") {
+      params.push(`area_id=${encodeURIComponent(areaId)}`);
+    }
+
+    const response = await apiRequest(
+      params.length
+        ? `/allocations?${params.join("&")}`
+        : "/allocations"
+    );
+
+    setAllocations(response.data || []);
+
+  };
 
 
-    const [allocationResponse, resourceResponse] =
-      await Promise.all([
+  // ----------------------------------------
+  // STOCK OF THE AREA CHOSEN IN THE FORM
+  // ----------------------------------------
 
-        apiRequest(allocationEndpoint),
+  const loadFormResources = async (areaId) => {
 
-        apiRequest(resourceEndpoint)
+    if (!areaId) {
 
-      ]);
+      setResources([]);
 
+      return;
+    }
 
-    setAllocations(allocationResponse.data || []);
+    try {
 
-    setResources(resourceResponse.data || []);
+      const response = await apiRequest(
+        `/resources?location_id=${encodeURIComponent(areaId)}`
+      );
+
+      setResources(response.data || []);
+
+    } catch (err) {
+
+      setResources([]);
+
+      setError(
+        err.message || "Unable to load resources for this area."
+      );
+
+    }
 
   };
 
@@ -184,12 +233,14 @@ function Allocations() {
 
       setError("");
 
-      const [locationResponse, disasterResponse] =
+      const [locationResponse, disasterResponse, shelterResponse] =
         await Promise.all([
 
           apiRequest("/locations"),
 
-          apiRequest("/disasters")
+          apiRequest("/disasters"),
+
+          apiRequest("/shelters")
 
         ]);
 
@@ -198,22 +249,7 @@ function Allocations() {
 
       setDisasters(disasterResponse.data || []);
 
-
-      if (isCoordinator) {
-
-        setSelectedLocationId("");
-
-        setAllocations([]);
-
-        setResources([]);
-
-      } else {
-
-        setSelectedLocationId("All");
-
-        await loadScopeData("All");
-
-      }
+      setShelters(shelterResponse.data || []);
 
     } catch (err) {
 
@@ -236,14 +272,18 @@ function Allocations() {
 
 
   // ----------------------------------------
-  // CHANGE MONITORING LOCATION
+  // CHANGE DISASTER / AREA FILTER
   // ----------------------------------------
 
-  const handleLocationChange = async (e) => {
+  const handleDisasterChange = async (e) => {
 
-    const locationId = e.target.value;
+    const disasterId = e.target.value;
 
-    setSelectedLocationId(locationId);
+    // Changing the disaster resets the area, so allocations of
+    // different disasters are never mixed.
+    setSelectedDisasterId(disasterId);
+
+    setSelectedAreaId("All");
 
     setSearch("");
 
@@ -255,30 +295,50 @@ function Allocations() {
 
     setShowForm(false);
 
-    if (!locationId) {
+    try {
+
+      setLoading(true);
+
+      await loadAllocations(disasterId, "All");
+
+    } catch (err) {
+
+      setError(
+        err.message || "Unable to load allocations for this disaster."
+      );
 
       setAllocations([]);
 
-      setResources([]);
+    } finally {
 
-      return;
+      setLoading(false);
+
     }
+
+  };
+
+
+  const handleAreaChange = async (e) => {
+
+    const areaId = e.target.value;
+
+    setSelectedAreaId(areaId);
+
+    setError("");
 
     try {
 
       setLoading(true);
 
-      await loadScopeData(locationId);
+      await loadAllocations(selectedDisasterId, areaId);
 
     } catch (err) {
 
       setError(
-        err.message || "Unable to load records for this location."
+        err.message || "Unable to load allocations for this area."
       );
 
       setAllocations([]);
-
-      setResources([]);
 
     } finally {
 
@@ -295,11 +355,7 @@ function Allocations() {
 
   const refreshCurrentView = async () => {
 
-    if (isCoordinator && !selectedLocationId) {
-      return;
-    }
-
-    await loadScopeData(selectedLocationId);
+    await loadAllocations(selectedDisasterId, selectedAreaId);
 
   };
 
@@ -318,15 +374,32 @@ function Allocations() {
 
       [name]: value,
 
-      // Reset dependent selections when location changes.
-      ...(name === "location_id"
+      // Disaster -> area -> destination / resource: changing a step
+      // resets the steps below it.
+      ...(name === "disaster_id"
         ? {
-            disaster_id: "",
+            area_id: "",
+            destination: "",
+            resource_id: ""
+          }
+        : {}),
+
+      ...(name === "area_id"
+        ? {
+            destination: "",
             resource_id: ""
           }
         : {})
 
     }));
+
+    if (name === "disaster_id") {
+      setResources([]);
+    }
+
+    if (name === "area_id") {
+      loadFormResources(value);
+    }
 
   };
 
@@ -337,22 +410,31 @@ function Allocations() {
 
   const openForm = () => {
 
+    const disasterId =
+      selectedDisasterId && selectedDisasterId !== "all"
+        ? selectedDisasterId
+        : "";
+
+    const areaId =
+      disasterId && selectedAreaId !== "All"
+        ? selectedAreaId
+        : "";
+
     setFormData({
-
       ...emptyForm,
-
-      location_id:
-        selectedLocationId !== "All"
-          ? selectedLocationId
-          : ""
-
+      disaster_id: disasterId,
+      area_id: areaId
     });
+
+    loadFormResources(areaId);
 
     setError("");
 
     setNotice("");
 
     setShowForm(true);
+
+    window.scrollTo({ top: 0, behavior: "smooth" });
 
   };
 
@@ -371,39 +453,53 @@ function Allocations() {
 
 
   // ----------------------------------------
-  // FILTER DISASTERS BY FORM LOCATION
+  // FORM LISTS: DISASTER -> AREA -> DESTINATION
   // ----------------------------------------
 
-  const formDisasters = useMemo(() => {
+  // Affected areas that belong to the disaster chosen in the form.
+  const formAreas = useMemo(() => {
 
-    if (!formData.location_id) return [];
+    if (!formData.disaster_id) return [];
 
-    return disasters.filter(disaster =>
-
-      String(disaster.location_id) ===
-      String(formData.location_id)
-
+    return locations.filter(location =>
+      location.location_category !== "operational" &&
+      (location.disaster_ids || []).includes(
+        Number(formData.disaster_id)
+      )
     );
 
-  }, [disasters, formData.location_id]);
+  }, [locations, formData.disaster_id]);
 
 
-  // ----------------------------------------
-  // FILTER RESOURCES BY FORM LOCATION
-  // ----------------------------------------
+  // Sites inside the chosen area, and the shelters located there.
+  const formSites = useMemo(() => {
 
-  const formResources = useMemo(() => {
+    if (!formData.area_id) return [];
 
-    if (!formData.location_id) return [];
-
-    return resources.filter(resource =>
-
-      String(resource.location_id) ===
-      String(formData.location_id)
-
+    return locations.filter(location =>
+      String(location.parent_location_id) === formData.area_id
     );
 
-  }, [resources, formData.location_id]);
+  }, [locations, formData.area_id]);
+
+
+  const formShelters = useMemo(() => {
+
+    if (!formData.area_id) return [];
+
+    const siteIds = new Set(
+      formSites.map(site => site.location_id)
+    );
+
+    return shelters.filter(shelter =>
+      String(shelter.location_id) === formData.area_id ||
+      siteIds.has(shelter.location_id)
+    );
+
+  }, [shelters, formSites, formData.area_id]);
+
+
+  const formResources = resources;
 
 
   const selectedResource = formResources.find(resource =>
@@ -428,12 +524,15 @@ function Allocations() {
 
 
     if (
-      !formData.location_id ||
       !formData.disaster_id ||
+      !formData.area_id ||
+      !formData.destination ||
       !formData.resource_id
     ) {
 
-      setError("Please select a location, disaster and resource.");
+      setError(
+        "Please select a disaster, affected area, destination and resource."
+      );
 
       return;
     }
@@ -451,7 +550,7 @@ function Allocations() {
 
     if (!selectedResource) {
 
-      setError("Please select a valid resource from this location.");
+      setError("Please select a valid resource from this area.");
 
       return;
     }
@@ -470,11 +569,43 @@ function Allocations() {
     }
 
 
+    // Destination is "shelter:<id>" or "loc:<id>".
+    const [destinationKind, destinationValue] =
+      formData.destination.split(":");
+
+    let destinationLocationId = Number(destinationValue);
+
+    let destinationShelterId = null;
+
+    if (destinationKind === "shelter") {
+
+      const chosenShelter = shelters.find(
+        shelter => String(shelter.shelter_id) === destinationValue
+      );
+
+      if (!chosenShelter) {
+
+        setError("Please select a valid destination.");
+
+        return;
+      }
+
+      destinationShelterId = chosenShelter.shelter_id;
+
+      destinationLocationId = chosenShelter.location_id;
+
+    }
+
+
     const payload = {
 
       resource_id: Number(formData.resource_id),
 
       disaster_id: Number(formData.disaster_id),
+
+      destination_location_id: destinationLocationId,
+
+      destination_shelter_id: destinationShelterId,
 
       quantity_allocated: quantity,
 
@@ -508,7 +639,7 @@ function Allocations() {
       await refreshCurrentView();
 
       // Refresh inventory to reflect any stock changes.
-      await loadScopeData(selectedLocationId);
+      await loadFormResources("");
 
     } catch (err) {
 
@@ -746,28 +877,11 @@ function Allocations() {
 
 
   // ----------------------------------------
-  // LOCATION-SCOPED ALLOCATIONS
+  // ALLOCATIONS FOR THE CURRENT SELECTION
   // ----------------------------------------
 
-  const scopedAllocations = useMemo(() => {
-
-    if (
-      !selectedLocationId ||
-      selectedLocationId === "All"
-    ) {
-
-      return allocations;
-
-    }
-
-    return allocations.filter(allocation =>
-
-      String(allocation.disaster_location_id) ===
-      String(selectedLocationId)
-
-    );
-
-  }, [allocations, selectedLocationId]);
+  // The server already filtered by disaster and area.
+  const scopedAllocations = allocations;
 
 
   // ----------------------------------------
@@ -783,6 +897,9 @@ function Allocations() {
       allocation.resource_name,
       allocation.disaster_type,
       allocation.location_name,
+      allocation.area_name,
+      allocation.destination_name,
+      allocation.destination_shelter_name,
       allocation.district,
       allocation.state,
       allocation.allocated_by_name,
@@ -843,7 +960,13 @@ function Allocations() {
 
     disaster: allocation.disaster_type,
 
-    location: allocation.location_name || "—",
+    location: allocation.area_name || allocation.location_name || "—",
+
+    destination: allocation.destination_shelter_name
+      ? `Shelter: ${allocation.destination_shelter_name}`
+      : allocation.destination_name
+        ? `${allocation.destination_name} (${allocation.destination_type})`
+        : "Not specified",
 
     quantity: `${allocation.quantity_allocated} ${allocation.unit}`,
 
@@ -883,7 +1006,12 @@ function Allocations() {
 
     {
       key: "location",
-      label: "Location"
+      label: "Affected Area"
+    },
+
+    {
+      key: "destination",
+      label: "Destination"
     },
 
     {
@@ -926,24 +1054,30 @@ function Allocations() {
 
 
   // ----------------------------------------
-  // SELECTED LOCATION LABEL
+  // AREAS OF THE SELECTED DISASTER (for the filter)
   // ----------------------------------------
 
-  const selectedLocation = locations.find(location =>
+  const filterAreas = selectedDisasterId
+    ? locations.filter(location =>
+        location.location_category !== "operational" &&
+        (
+          selectedDisasterId === "all" ||
+          (location.disaster_ids || []).includes(
+            Number(selectedDisasterId)
+          )
+        )
+      )
+    : [];
 
-    String(location.location_id) ===
-    String(selectedLocationId)
-
+  const selectedDisaster = disasters.find(
+    disaster => String(disaster.disaster_id) === selectedDisasterId
   );
 
+  const selectedArea = filterAreas.find(
+    area => String(area.location_id) === selectedAreaId
+  );
 
-  // ----------------------------------------
-  // LOCATION VIEW READY
-  // IMPORTANT: THIS MUST BE INSIDE THE COMPONENT
-  // ----------------------------------------
-
-  const locationViewReady =
-    !isCoordinator || Boolean(selectedLocationId);
+  const locationViewReady = selectedDisasterId !== "";
 
 
   // ----------------------------------------
@@ -993,17 +1127,13 @@ function Allocations() {
 
         action={
 
-          locationViewReady && (
-
-            <button
-              type="button"
-              className="module-primary-button"
-              onClick={openForm}
-            >
-              + New Allocation
-            </button>
-
-          )
+          <button
+            type="button"
+            className="module-primary-button"
+            onClick={openForm}
+          >
+            + New Allocation
+          </button>
 
         }
 
@@ -1024,63 +1154,97 @@ function Allocations() {
       )}
 
 
-      {/* LOCATION SELECTOR */}
+      {/* DISASTER AND AREA SELECTOR */}
 
-      <SectionCard title="Select Allocation Location">
+      <SectionCard title="Select Disaster and Affected Area">
 
         <div className="allocation-location-filter">
 
-          <label htmlFor="allocation-location">
-            View allocations for
+          <label htmlFor="allocation-disaster">
+            1. Disaster
           </label>
 
           <select
-            id="allocation-location"
-            value={selectedLocationId}
-            onChange={handleLocationChange}
+            id="allocation-disaster"
+            value={selectedDisasterId}
+            onChange={handleDisasterChange}
           >
 
-            {isCoordinator ? (
+            <option value="">
+              Select a disaster
+            </option>
 
-              <option value="">
-                Select your monitoring location
-              </option>
+            {!isCoordinator && (
 
-            ) : (
-
-              <option value="All">
-                All Locations
+              <option value="all">
+                All disasters (overview)
               </option>
 
             )}
 
-            {locations.map(location => (
+            {disasters.map(disaster => (
 
               <option
-                key={location.location_id}
-                value={String(location.location_id)}
+                key={disaster.disaster_id}
+                value={String(disaster.disaster_id)}
               >
-                {location.location_name}, {location.district}, {location.state}
+                {disasterLabel(disaster)}
               </option>
 
             ))}
 
           </select>
 
+
+          {selectedDisasterId && (
+
+            <>
+
+              <label htmlFor="allocation-area">
+                2. Affected area
+              </label>
+
+              <select
+                id="allocation-area"
+                value={selectedAreaId}
+                onChange={handleAreaChange}
+              >
+
+                <option value="All">
+                  All affected areas of this disaster
+                </option>
+
+                {filterAreas.map(area => (
+
+                  <option
+                    key={area.location_id}
+                    value={String(area.location_id)}
+                  >
+                    {area.location_name}, {area.district}, {area.state}
+                  </option>
+
+                ))}
+
+              </select>
+
+            </>
+
+          )}
+
         </div>
 
       </SectionCard>
 
 
-      {isCoordinator && !selectedLocationId && (
+      {!locationViewReady && (
 
         <div className="allocation-empty">
 
-          <h3>Select a location</h3>
+          <h3>Select a disaster</h3>
 
           <p>
-            Choose the location you are monitoring to view and manage
-            its resource allocations.
+            Choose a disaster above to view and manage its resource
+            allocations, or start a new allocation with the button above.
           </p>
 
         </div>
@@ -1097,15 +1261,17 @@ function Allocations() {
           <div className="allocation-current-location">
 
             <span>
-              {selectedLocationId === "All"
+              {selectedAreaId === "All"
                 ? "Showing combined allocation information"
                 : "Currently monitoring"}
             </span>
 
             <strong>
-              {selectedLocationId === "All"
-                ? "All Locations"
-                : selectedLocation?.location_name || "Selected Location"}
+              {selectedAreaId === "All"
+                ? selectedDisaster
+                  ? `All areas of ${disasterLabel(selectedDisaster)}`
+                  : "All disasters"
+                : selectedArea?.location_name || "Selected Area"}
             </strong>
 
           </div>
@@ -1154,27 +1320,26 @@ function Allocations() {
               >
 
                 <label>
-                  Location *
+                  Disaster *
 
                   <select
-                    name="location_id"
-                    value={formData.location_id}
+                    name="disaster_id"
+                    value={formData.disaster_id}
                     onChange={handleFormChange}
                     required
-                    disabled={isCoordinator}
                   >
 
                     <option value="">
-                      Select Location
+                      Select Disaster
                     </option>
 
-                    {locations.map(location => (
+                    {disasters.map(disaster => (
 
                       <option
-                        key={location.location_id}
-                        value={String(location.location_id)}
+                        key={disaster.disaster_id}
+                        value={disaster.disaster_id}
                       >
-                        {location.location_name}, {location.district}
+                        {disasterLabel(disaster)}
                       </option>
 
                     ))}
@@ -1185,37 +1350,125 @@ function Allocations() {
 
 
                 <label>
-                  Disaster *
+                  Affected Area *
 
                   <select
-                    name="disaster_id"
-                    value={formData.disaster_id}
+                    name="area_id"
+                    value={formData.area_id}
                     onChange={handleFormChange}
                     required
-                    disabled={!formData.location_id}
+                    disabled={!formData.disaster_id}
                   >
 
                     <option value="">
-                      Select Disaster
+                      {formData.disaster_id
+                        ? "Select Affected Area"
+                        : "Select a disaster first"}
                     </option>
 
-                    {formDisasters.map(disaster => (
+                    {formAreas.map(area => (
 
                       <option
-                        key={disaster.disaster_id}
-                        value={disaster.disaster_id}
+                        key={area.location_id}
+                        value={String(area.location_id)}
                       >
-                        {disaster.disaster_type} — {disaster.location_name}
+                        {area.location_name}, {area.district}
                       </option>
 
                     ))}
 
                   </select>
 
-                  {formData.location_id && formDisasters.length === 0 && (
+                  {formData.disaster_id && formAreas.length === 0 && (
 
                     <small className="allocation-hint">
-                      No disasters are registered for this location.
+                      No affected areas are linked to this disaster.
+                    </small>
+
+                  )}
+
+                </label>
+
+
+                <label>
+                  Destination *
+
+                  <select
+                    name="destination"
+                    value={formData.destination}
+                    onChange={handleFormChange}
+                    required
+                    disabled={!formData.area_id}
+                  >
+
+                    <option value="">
+                      {formData.area_id
+                        ? "Select Destination"
+                        : "Select an affected area first"}
+                    </option>
+
+                    {formShelters.length > 0 && (
+
+                      <optgroup label="Shelters">
+
+                        {formShelters.map(shelter => (
+
+                          <option
+                            key={`shelter-${shelter.shelter_id}`}
+                            value={`shelter:${shelter.shelter_id}`}
+                          >
+                            {shelter.shelter_name}
+                          </option>
+
+                        ))}
+
+                      </optgroup>
+
+                    )}
+
+                    {[
+                      ["Relief Camp Site", "Relief camps"],
+                      ["Shelter", "Shelter sites"],
+                      ["Distribution Point", "Distribution points"]
+                    ].map(([type, label]) => {
+
+                      const sites = formSites.filter(
+                        site => site.location_type === type
+                      );
+
+                      return sites.length > 0 && (
+
+                        <optgroup key={type} label={label}>
+
+                          {sites.map(site => (
+
+                            <option
+                              key={site.location_id}
+                              value={`loc:${site.location_id}`}
+                            >
+                              {site.location_name}
+                            </option>
+
+                          ))}
+
+                        </optgroup>
+
+                      );
+
+                    })}
+
+                  </select>
+
+                  {formData.area_id &&
+                    formShelters.length === 0 &&
+                    !formSites.some(site =>
+                      ["Relief Camp Site", "Shelter", "Distribution Point"]
+                        .includes(site.location_type)
+                    ) && (
+
+                    <small className="allocation-hint">
+                      This area has no shelter, relief camp or
+                      distribution point yet. Add one first.
                     </small>
 
                   )}
@@ -1231,7 +1484,7 @@ function Allocations() {
                     value={formData.resource_id}
                     onChange={handleFormChange}
                     required
-                    disabled={!formData.location_id}
+                    disabled={!formData.area_id}
                   >
 
                     <option value="">
@@ -1251,10 +1504,10 @@ function Allocations() {
 
                   </select>
 
-                  {formData.location_id && formResources.length === 0 && (
+                  {formData.area_id && formResources.length === 0 && (
 
                     <small className="allocation-hint">
-                      No resources are registered for this location.
+                      No resources are registered for this area.
                     </small>
 
                   )}
@@ -1316,7 +1569,7 @@ function Allocations() {
                     className="module-primary-button"
                     disabled={
                       saving ||
-                      !formDisasters.length ||
+                      !formAreas.length ||
                       !formResources.length
                     }
                   >
@@ -1395,7 +1648,7 @@ function Allocations() {
                 columns={columns}
                 data={tableData}
                 rowKey="allocationId"
-                emptyMessage="No allocation records found for this location."
+                emptyMessage="No allocation records found for this selection."
               />
 
             )}

@@ -1,0 +1,80 @@
+/* User Management page - all rules are scoped to .um-page so no other module is affected. */
+.um-page { max-width: 1100px; margin: 0 auto; color: #183746; }
+
+.um-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+.um-header h1 { margin: 0 0 6px; font-size: 26px; color: #0b3048; }
+.um-header p { margin: 0; color: #687a7e; }
+
+/* Buttons */
+.um-page .um-btn { padding: 10px 18px; border: 1px solid transparent; border-radius: 8px; font-weight: 600; font-size: 14px; transition: background .15s, border-color .15s; white-space: nowrap; }
+.um-page .um-btn:disabled { opacity: .6; cursor: not-allowed; }
+.um-btn-primary { background: #0b3048; color: #fff; }
+.um-btn-primary:hover:not(:disabled) { background: #14506b; }
+.um-btn-secondary { background: #fff; color: #0b3048; border-color: #cfd8d6; }
+.um-btn-secondary:hover { background: #f2f0e9; }
+.um-page .um-btn-small { padding: 6px 12px; font-size: 13px; }
+.um-btn-danger { background: #fff; color: #a52c2c; border-color: #e7b9b6; }
+.um-btn-danger:hover { background: #fff0ef; }
+.um-btn-success { background: #fff; color: #22653c; border-color: #b4dcc2; }
+.um-btn-success:hover { background: #eaf7ef; }
+
+/* Messages */
+.um-alert { margin-bottom: 18px; padding: 12px 15px; border-radius: 8px; font-size: 14px; border: 1px solid; }
+.um-alert-error { background: #fff0ef; color: #a52c2c; border-color: #f3c9c6; font-weight: 600; }
+.um-alert-success { background: #eaf7ef; color: #22653c; border-color: #b4dcc2; }
+
+/* Summary cards */
+.um-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 22px; }
+.um-stat { display: flex; flex-direction: column; gap: 8px; padding: 18px 20px; background: #fff; border: 1px solid #dce3df; border-left: 4px solid #347b69; border-radius: 10px; }
+.um-stat-label { font-size: 13px; color: #687a7e; }
+.um-stat-value { font-size: 28px; line-height: 1; color: #0b3048; }
+
+/* Cards */
+.um-card { margin-bottom: 22px; padding: 22px; background: #fff; border: 1px solid #dce3df; border-radius: 10px; }
+.um-card h2 { margin: 0; font-size: 18px; color: #0b3048; }
+.um-card-note { margin: 6px 0 18px; font-size: 13px; color: #687a7e; }
+.um-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.um-count { padding: 4px 10px; border-radius: 20px; background: #f2f0e9; color: #4f5b6b; font-size: 12px; font-weight: 600; }
+
+/* Form */
+.um-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 20px; }
+.um-field { display: flex; flex-direction: column; gap: 7px; }
+.um-field label { font-size: 13px; font-weight: 700; color: #42536b; }
+.um-field input, .um-field select { width: 100%; min-height: 42px; padding: 10px 12px; border: 1px solid #cfd8d6; border-radius: 8px; background: #fff; color: #183746; font: inherit; }
+.um-field input:focus, .um-field select:focus { outline: none; border-color: #347b69; box-shadow: 0 0 0 3px rgba(52,123,105,.18); }
+.um-field small { color: #687a7e; font-size: 12px; }
+.um-form-actions { grid-column: 1 / -1; display: flex; gap: 10px; padding-top: 4px; }
+
+/* Table */
+.um-table-wrap { width: 100%; overflow-x: auto; border: 1px solid #e6ebe8; border-radius: 8px; }
+.um-table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+.um-table th { padding: 12px 14px; background: #f6f8f5; color: #4f5b6b; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid #e6ebe8; white-space: nowrap; }
+.um-table td { padding: 13px 14px; border-bottom: 1px solid #eef1ee; vertical-align: middle; }
+.um-table tbody tr:last-child td { border-bottom: 0; }
+.um-table tbody tr:hover { background: #fafbf9; }
+.um-name { font-weight: 600; color: #0b3048; }
+.um-email { color: #4f5b6b; word-break: break-all; }
+.um-col-action { text-align: right !important; white-space: nowrap; }
+.um-protected { color: #687a7e; font-size: 13px; font-style: italic; }
+.um-empty { padding: 28px; text-align: center; color: #687a7e; }
+
+/* Badges */
+.um-badge { display: inline-block; padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 700; background: #edf0f3; color: #4f5b6b; }
+.um-role-admin { background: #e9e2f7; color: #4d2f8c; }
+.um-role-coordinator { background: #dfeaf8; color: #1f4f8a; }
+.um-role-ngo { background: #fff2d6; color: #805600; }
+.um-role-volunteer { background: #e1f4e7; color: #216b3a; }
+.um-status-active { background: #e1f4e7; color: #216b3a; }
+.um-status-inactive { background: #fbe5e5; color: #963535; }
+
+@media (max-width: 900px) { .um-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 650px) {
+  .um-header { flex-direction: column; }
+  .um-form { grid-template-columns: 1fr; }
+  .um-card { padding: 16px; }
+}
+
+/* Assigned scope (Module 10) */
+.um-page .um-scope-list { display: grid; gap: 12px; margin: 14px 0 18px; }
+.um-page .um-scope-row { padding: 12px 14px; border: 1px solid #dce3df; border-radius: 3px; background: #f7f8f5; }
+.um-page .um-scope-areas { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 10px 0 0 26px; font-size: 13px; color: #4f6469; }

@@ -16,7 +16,7 @@ export default function Profile() {
   const [busy, setBusy] = useState(false);
 
   async function signOut() {
-    try { await logout(); } finally { navigate("/", { replace: true }); }
+    try { await logout(); } finally { navigate("/login", { replace: true }); }
   }
   async function changePassword(e) {
     e.preventDefault(); setError(""); setMessage("");

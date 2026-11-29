@@ -16,7 +16,28 @@ import "../../styles/Modules.css";
 import "./Locations.css";
 
 
+// Two clearly separate kinds of location:
+//   Geographical = affected areas (where the disaster happened)
+//   Operational  = sites used to run the response (belong to one area)
+const GEOGRAPHICAL_TYPES = [
+  "Disaster Affected Area",
+  "Village",
+  "Town",
+  "City",
+  "Taluk",
+  "Other"
+];
+
+const OPERATIONAL_TYPES = [
+  "Volunteer Home Base",
+  "Relief Camp Site",
+  "Shelter",
+  "Distribution Point",
+  "Other Operational Site"
+];
+
 const emptyForm = {
+  category: "geographical",
   location_name: "",
   location_type: "Disaster Affected Area",
   district: "",
@@ -24,8 +45,32 @@ const emptyForm = {
   country: "India",
   latitude: "",
   longitude: "",
-  pincode: ""
+  pincode: "",
+  parent_location_id: "",
+  disaster_ids: []
 };
+
+
+function disasterLabel(disaster) {
+  return `#${disaster.disaster_id} ${disaster.disaster_type} - ` +
+    `${disaster.location_name || "Unknown area"} ` +
+    `(${disaster.severity}, ${disaster.status})`;
+}
+
+
+function CategoryBadge({ category }) {
+  const operational = category === "operational";
+
+  return (
+    <span
+      className={
+        "loc-badge " + (operational ? "loc-badge-op" : "loc-badge-geo")
+      }
+    >
+      {operational ? "Operational" : "Geographical"}
+    </span>
+  );
+}
 
 
 function Locations() {
@@ -39,6 +84,7 @@ function Locations() {
 
 
   const [locations, setLocations] = useState([]);
+  const [disasters, setDisasters] = useState([]);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -53,6 +99,18 @@ function Locations() {
 
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+
+  // Disaster-first browser
+  const [selectedDisasterId, setSelectedDisasterId] = useState("");
+  const [areas, setAreas] = useState([]);
+  const [selectedAreaId, setSelectedAreaId] = useState("");
+  const [operational, setOperational] = useState([]);
+  const [opTypeFilter, setOpTypeFilter] = useState("All");
+  const [selectedOpId, setSelectedOpId] = useState("");
+  const [browseLoading, setBrowseLoading] = useState(false);
+  const [browseError, setBrowseError] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
 
 
   // ----------------------------------
@@ -83,9 +141,159 @@ function Locations() {
   };
 
 
+  // ----------------------------------
+  // LOAD DISASTERS (start of the workflow)
+  // ----------------------------------
+
+  const loadDisasters = async () => {
+
+    try {
+
+      const response = await apiRequest("/disasters");
+
+      setDisasters(response.data || []);
+
+    } catch (err) {
+
+      setBrowseError(err.message || "Unable to load disasters.");
+
+    }
+  };
+
+
   useEffect(() => {
     loadLocations();
+    loadDisasters();
   }, []);
+
+
+  // ----------------------------------
+  // STEP 2: affected areas of the selected disaster
+  // ----------------------------------
+
+  useEffect(() => {
+
+    let cancelled = false;
+
+    async function loadAreas() {
+
+      if (!selectedDisasterId) {
+        setAreas([]);
+        return;
+      }
+
+      try {
+
+        setBrowseLoading(true);
+        setBrowseError("");
+
+        const response = await apiRequest(
+          `/locations?disaster_id=${selectedDisasterId}`
+        );
+
+        if (!cancelled) {
+          setAreas(response.data || []);
+        }
+
+      } catch (err) {
+
+        if (!cancelled) {
+          setBrowseError(err.message || "Unable to load affected areas.");
+        }
+
+      } finally {
+
+        if (!cancelled) {
+          setBrowseLoading(false);
+        }
+
+      }
+    }
+
+    loadAreas();
+
+    return () => {
+      cancelled = true;
+    };
+
+  }, [selectedDisasterId, refreshKey]);
+
+
+  // ----------------------------------
+  // STEP 3: operational locations of the selected area
+  // ----------------------------------
+
+  useEffect(() => {
+
+    let cancelled = false;
+
+    async function loadOperational() {
+
+      if (!selectedAreaId) {
+        setOperational([]);
+        return;
+      }
+
+      try {
+
+        setBrowseLoading(true);
+        setBrowseError("");
+
+        const response = await apiRequest(
+          `/locations?parent_id=${selectedAreaId}`
+        );
+
+        if (!cancelled) {
+          setOperational(response.data || []);
+        }
+
+      } catch (err) {
+
+        if (!cancelled) {
+          setBrowseError(
+            err.message || "Unable to load operational locations."
+          );
+        }
+
+      } finally {
+
+        if (!cancelled) {
+          setBrowseLoading(false);
+        }
+
+      }
+    }
+
+    loadOperational();
+
+    return () => {
+      cancelled = true;
+    };
+
+  }, [selectedAreaId, refreshKey]);
+
+
+  const handleDisasterSelect = (e) => {
+
+    // Changing the disaster clears everything chosen below it, so
+    // locations of different disasters can never be mixed.
+    setSelectedDisasterId(e.target.value);
+    setSelectedAreaId("");
+    setSelectedOpId("");
+    setOperational([]);
+    setOpTypeFilter("All");
+    setBrowseError("");
+
+  };
+
+
+  const handleAreaSelect = (areaId) => {
+
+    setSelectedAreaId(String(areaId));
+    setSelectedOpId("");
+    setOpTypeFilter("All");
+
+  };
 
 
   // ----------------------------------
@@ -96,9 +304,39 @@ function Locations() {
 
     const { name, value } = e.target;
 
+    if (name === "category") {
+
+      // Switching category resets the type and the fields that only
+      // apply to one category.
+      setFormData(previous => ({
+        ...previous,
+        category: value,
+        location_type:
+          value === "operational"
+            ? OPERATIONAL_TYPES[0]
+            : GEOGRAPHICAL_TYPES[0],
+        parent_location_id: "",
+        disaster_ids: []
+      }));
+
+      return;
+    }
+
     setFormData(previous => ({
       ...previous,
       [name]: value
+    }));
+
+  };
+
+
+  const toggleDisaster = (disasterId) => {
+
+    setFormData(previous => ({
+      ...previous,
+      disaster_ids: previous.disaster_ids.includes(disasterId)
+        ? previous.disaster_ids.filter(id => id !== disasterId)
+        : [...previous.disaster_ids, disasterId]
     }));
 
   };
@@ -112,7 +350,7 @@ function Locations() {
 
     setEditingId(null);
 
-    setFormData({ ...emptyForm });
+    setFormData({ ...emptyForm, disaster_ids: [] });
 
     setError("");
     setNotice("");
@@ -130,7 +368,13 @@ function Locations() {
 
     setEditingId(location.location_id);
 
+    const category =
+      location.location_category === "operational"
+        ? "operational"
+        : "geographical";
+
     setFormData({
+      category,
       location_name: location.location_name || "",
       location_type: location.location_type || "Other",
       district: location.district || "",
@@ -138,13 +382,22 @@ function Locations() {
       country: location.country || "India",
       latitude: location.latitude ?? "",
       longitude: location.longitude ?? "",
-      pincode: location.pincode || ""
+      pincode: location.pincode || "",
+      parent_location_id: location.parent_location_id
+        ? String(location.parent_location_id)
+        : "",
+      disaster_ids:
+        category === "geographical"
+          ? [...(location.disaster_ids || [])]
+          : []
     });
 
     setError("");
     setNotice("");
 
     setShowForm(true);
+
+    window.scrollTo({ top: 0, behavior: "smooth" });
 
   };
 
@@ -159,7 +412,7 @@ function Locations() {
 
     setEditingId(null);
 
-    setFormData({ ...emptyForm });
+    setFormData({ ...emptyForm, disaster_ids: [] });
 
     setError("");
 
@@ -225,10 +478,29 @@ function Locations() {
     }
 
 
+    if (
+      formData.category === "operational" &&
+      !formData.parent_location_id
+    ) {
+
+      setError(
+        "Select the affected area this operational location belongs to."
+      );
+
+      return;
+    }
+
+
+    const { category, parent_location_id, disaster_ids, ...fields } =
+      formData;
+
     const payload = {
-      ...formData,
+      ...fields,
       latitude,
-      longitude
+      longitude,
+      ...(category === "operational"
+        ? { parent_location_id: Number(parent_location_id) }
+        : { disaster_ids })
     };
 
 
@@ -253,7 +525,7 @@ function Locations() {
 
       setEditingId(null);
 
-      setFormData({ ...emptyForm });
+      setFormData({ ...emptyForm, disaster_ids: [] });
 
       setNotice(
         response.message ||
@@ -263,6 +535,9 @@ function Locations() {
       );
 
       await loadLocations();
+
+      // Refresh the disaster-first browser too.
+      setRefreshKey(key => key + 1);
 
     } catch (err) {
 
@@ -308,7 +583,17 @@ function Locations() {
         response.message || "Location deleted successfully."
       );
 
+      if (String(location.location_id) === selectedAreaId) {
+        setSelectedAreaId("");
+      }
+
+      if (String(location.location_id) === selectedOpId) {
+        setSelectedOpId("");
+      }
+
       await loadLocations();
+
+      setRefreshKey(key => key + 1);
 
     } catch (err) {
 
@@ -332,7 +617,7 @@ function Locations() {
 
 
   // ----------------------------------
-  // FILTER LOCATIONS
+  // FILTER LOCATIONS (management list)
   // ----------------------------------
 
   const locationTypes = [
@@ -352,6 +637,7 @@ function Locations() {
       location.location_id,
       location.location_name,
       location.location_type,
+      location.parent_location_name,
       location.district,
       location.state,
       location.country,
@@ -387,6 +673,12 @@ function Locations() {
 
     type: location.location_type || "—",
 
+    belongsTo: location.parent_location_name || "—",
+
+    disasterText: (location.disaster_ids || []).length
+      ? location.disaster_ids.map(id => `#${id}`).join(", ")
+      : "—",
+
     district: location.district,
 
     state: location.state,
@@ -417,8 +709,26 @@ function Locations() {
     },
 
     {
+      key: "category",
+      label: "Category",
+      render: row => (
+        <CategoryBadge category={row.original.location_category} />
+      )
+    },
+
+    {
       key: "type",
       label: "Location Type"
+    },
+
+    {
+      key: "belongsTo",
+      label: "Belongs To Area"
+    },
+
+    {
+      key: "disasterText",
+      label: "Disaster"
     },
 
     {
@@ -493,6 +803,79 @@ function Locations() {
 
 
   // ----------------------------------
+  // DISASTER-FIRST BROWSER DATA
+  // ----------------------------------
+
+  const selectedDisaster = disasters.find(
+    disaster => String(disaster.disaster_id) === selectedDisasterId
+  );
+
+  const selectedArea = areas.find(
+    area => String(area.location_id) === selectedAreaId
+  );
+
+  const visibleOperational = operational.filter(
+    site => opTypeFilter === "All" || site.location_type === opTypeFilter
+  );
+
+  const selectedOp = operational.find(
+    site => String(site.location_id) === selectedOpId
+  );
+
+  const operationalTypesPresent = [
+    ...new Set(operational.map(site => site.location_type))
+  ];
+
+  const operationalColumns = [
+
+    { key: "location_name", label: "Location Name" },
+
+    {
+      key: "location_type",
+      label: "Type",
+      render: row => (
+        <span className="loc-badge loc-badge-op">
+          {row.location_type}
+        </span>
+      )
+    },
+
+    { key: "district", label: "District" },
+
+    {
+      key: "shelter_count",
+      label: "Shelters"
+    },
+
+    {
+      key: "volunteer_count",
+      label: "Volunteers"
+    },
+
+    {
+      key: "view",
+      label: "Details",
+      render: row => (
+        <button
+          type="button"
+          className="location-edit-button"
+          onClick={() => setSelectedOpId(String(row.location_id))}
+        >
+          View details
+        </button>
+      )
+    }
+
+  ];
+
+
+  // Areas for the "Belongs to affected area" selector in the form.
+  const geographicalLocations = locations.filter(
+    location => location.location_category !== "operational"
+  );
+
+
+  // ----------------------------------
   // PAGE UI
   // ----------------------------------
 
@@ -502,7 +885,7 @@ function Locations() {
 
       <PageHeader
         title="Location Management"
-        description="Manage geographical locations and disaster-affected areas."
+        description="Start with a disaster, then explore its affected areas and the operational locations inside them."
         action={
           canManage && (
 
@@ -585,6 +968,26 @@ function Locations() {
             onSubmit={handleSubmit}
           >
 
+            <label className="full-width">
+              Location Category *
+
+              <select
+                name="category"
+                value={formData.category}
+                onChange={handleChange}
+                required
+              >
+                <option value="geographical">
+                  Geographical area (affected village, town, city, taluk)
+                </option>
+
+                <option value="operational">
+                  Operational location (camp, shelter, home base, distribution point)
+                </option>
+              </select>
+            </label>
+
+
             <label>
               Location Name *
 
@@ -609,21 +1012,90 @@ function Locations() {
                 onChange={handleChange}
                 required
               >
-                <option value="Disaster Affected Area">
-                  Disaster Affected Area
-                </option>
-
-                <option value="Village">Village</option>
-
-                <option value="Town">Town</option>
-
-                <option value="City">City</option>
-
-                <option value="Taluk">Taluk</option>
-
-                <option value="Other">Other</option>
+                {(formData.category === "operational"
+                  ? OPERATIONAL_TYPES
+                  : GEOGRAPHICAL_TYPES
+                ).map(type => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
               </select>
             </label>
+
+
+            {formData.category === "operational" ? (
+
+              <label className="full-width">
+                Belongs to Affected Area *
+
+                <select
+                  name="parent_location_id"
+                  value={formData.parent_location_id}
+                  onChange={handleChange}
+                  required
+                >
+                  <option value="">Select an affected area</option>
+
+                  {geographicalLocations
+                    .filter(area => area.location_id !== editingId)
+                    .map(area => (
+                      <option
+                        key={area.location_id}
+                        value={area.location_id}
+                      >
+                        {area.location_name}, {area.district}
+                        {(area.disaster_ids || []).length
+                          ? ` (disaster ${area.disaster_ids
+                              .map(id => `#${id}`)
+                              .join(", ")})`
+                          : " (not linked to a disaster)"}
+                      </option>
+                    ))}
+                </select>
+              </label>
+
+            ) : (
+
+              <fieldset className="full-width loc-disaster-picker">
+
+                <legend>Affected by Disaster(s)</legend>
+
+                {disasters.length === 0 ? (
+
+                  <p className="module-muted">
+                    No disasters are registered yet.
+                  </p>
+
+                ) : (
+
+                  disasters.map(disaster => (
+
+                    <label
+                      key={disaster.disaster_id}
+                      className="loc-check"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={formData.disaster_ids.includes(
+                          disaster.disaster_id
+                        )}
+                        onChange={() => toggleDisaster(disaster.disaster_id)}
+                      />
+                      {disasterLabel(disaster)}
+                    </label>
+
+                  ))
+
+                )}
+
+                <small className="module-muted">
+                  A disaster's own reported area always stays linked to it.
+                </small>
+
+              </fieldset>
+
+            )}
 
 
             <label>
@@ -750,15 +1222,236 @@ function Locations() {
       )}
 
 
+      {/* DISASTER-FIRST BROWSER */}
+
+      <SectionCard title="Explore by Disaster">
+
+        {browseError && (
+
+          <div className="location-message location-error">
+            {browseError}
+          </div>
+
+        )}
+
+
+        {/* Step 1 */}
+        <div className="loc-step">
+
+          <div className="loc-step-title">
+            <span className="loc-step-number">1</span>
+            Select a disaster
+          </div>
+
+          <select
+            className="loc-step-select"
+            value={selectedDisasterId}
+            onChange={handleDisasterSelect}
+          >
+            <option value="">Choose a disaster...</option>
+
+            {disasters.map(disaster => (
+              <option
+                key={disaster.disaster_id}
+                value={disaster.disaster_id}
+              >
+                {disasterLabel(disaster)}
+              </option>
+            ))}
+          </select>
+
+        </div>
+
+
+        {/* Step 2 */}
+        {selectedDisasterId && (
+
+          <div className="loc-step">
+
+            <div className="loc-step-title">
+              <span className="loc-step-number">2</span>
+              Select an affected area
+              <CategoryBadge category="geographical" />
+            </div>
+
+            {areas.length === 0 ? (
+
+              <p className="module-muted">
+                {browseLoading
+                  ? "Loading affected areas..."
+                  : "No affected areas are linked to this disaster yet. Add or edit a geographical location and tick this disaster."}
+              </p>
+
+            ) : (
+
+              <div className="loc-area-grid">
+
+                {areas.map(area => (
+
+                  <button
+                    type="button"
+                    key={area.location_id}
+                    className={
+                      "loc-area-card" +
+                      (String(area.location_id) === selectedAreaId
+                        ? " loc-area-selected"
+                        : "")
+                    }
+                    onClick={() => handleAreaSelect(area.location_id)}
+                  >
+                    <strong>{area.location_name}</strong>
+                    <span>{area.location_type}</span>
+                    <span>{area.district}, {area.state}</span>
+                    <small>
+                      {area.operational_count} operational location
+                      {area.operational_count === 1 ? "" : "s"}
+                    </small>
+                  </button>
+
+                ))}
+
+              </div>
+
+            )}
+
+          </div>
+
+        )}
+
+
+        {/* Step 3 */}
+        {selectedArea && (
+
+          <div className="loc-step">
+
+            <div className="loc-step-title">
+              <span className="loc-step-number">3</span>
+              Operational locations in {selectedArea.location_name}
+              <CategoryBadge category="operational" />
+            </div>
+
+            {operational.length > 0 && (
+
+              <SearchFilters>
+
+                <select
+                  value={opTypeFilter}
+                  onChange={e => setOpTypeFilter(e.target.value)}
+                >
+                  <option value="All">All operational types</option>
+
+                  {operationalTypesPresent.map(type => (
+                    <option key={type} value={type}>{type}</option>
+                  ))}
+                </select>
+
+              </SearchFilters>
+
+            )}
+
+            {operational.length === 0 ? (
+
+              <p className="module-muted">
+                {browseLoading
+                  ? "Loading operational locations..."
+                  : "No operational locations belong to this area yet."}
+              </p>
+
+            ) : (
+
+              <DataTable
+                columns={operationalColumns}
+                data={visibleOperational}
+                rowKey="location_id"
+                emptyMessage="No operational locations match this type."
+              />
+
+            )}
+
+          </div>
+
+        )}
+
+
+        {/* Step 4 */}
+        {selectedOp && (
+
+          <div className="loc-step">
+
+            <div className="loc-step-title">
+              <span className="loc-step-number">4</span>
+              Location details
+            </div>
+
+            <div className="loc-detail">
+
+              <h3>{selectedOp.location_name}</h3>
+
+              <dl className="loc-detail-list">
+
+                <dt>Category</dt>
+                <dd><CategoryBadge category="operational" /></dd>
+
+                <dt>Type</dt>
+                <dd>{selectedOp.location_type}</dd>
+
+                <dt>Disaster</dt>
+                <dd>
+                  {selectedDisaster
+                    ? disasterLabel(selectedDisaster)
+                    : "—"}
+                </dd>
+
+                <dt>Affected area</dt>
+                <dd>{selectedOp.parent_location_name || "—"}</dd>
+
+                <dt>District / State</dt>
+                <dd>{selectedOp.district}, {selectedOp.state}, {selectedOp.country}</dd>
+
+                <dt>Pincode</dt>
+                <dd>{selectedOp.pincode || "—"}</dd>
+
+                <dt>Coordinates</dt>
+                <dd>
+                  {selectedOp.latitude !== null &&
+                  selectedOp.longitude !== null
+                    ? `${selectedOp.latitude}, ${selectedOp.longitude}`
+                    : "Not recorded"}
+                </dd>
+
+                <dt>Shelters here</dt>
+                <dd>
+                  {selectedOp.shelter_count > 0
+                    ? `${selectedOp.shelter_count} (capacity ${selectedOp.shelter_capacity}, occupied ${selectedOp.shelter_occupied}, available ${Math.max(selectedOp.shelter_capacity - selectedOp.shelter_occupied, 0)})`
+                    : "None registered"}
+                </dd>
+
+                <dt>Volunteers based here</dt>
+                <dd>{selectedOp.volunteer_count}</dd>
+
+                <dt>Resource items stored</dt>
+                <dd>{selectedOp.resource_count}</dd>
+
+              </dl>
+
+            </div>
+
+          </div>
+
+        )}
+
+      </SectionCard>
+
+
       {/* LOCATION LIST */}
 
-      <SectionCard title="Registered Locations">
+      <SectionCard title="All Registered Locations">
 
         <SearchFilters>
 
           <input
             type="text"
-            placeholder="Search by name, district, state or pincode..."
+            placeholder="Search by name, area, district, state or pincode..."
             value={search}
             onChange={e => setSearch(e.target.value)}
           />

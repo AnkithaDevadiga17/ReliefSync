@@ -1,16 +1,21 @@
-
 import { useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, useLocation, Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import "./Login.css";
 
 function Login() {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  // If the user was sent here from a protected page, return to it afterwards.
+  const redirectTo = location.state?.from?.pathname || "/dashboard";
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -19,7 +24,7 @@ function Login() {
 
     try {
       await login(email.trim(), password);
-      navigate("/dashboard", { replace: true });
+      navigate(redirectTo, { replace: true });
     } catch (err) {
       setError(err.message || "Login failed.");
     } finally {
@@ -30,40 +35,64 @@ function Login() {
   return (
     <div className="login-page">
       <div className="login-card">
-        <h1>ReliefSync</h1>
-        <p>Disaster Response and Resource Coordination Platform</p>
+        <Link to="/" className="login-brand">
+          Relief<span>Sync</span>
+        </Link>
+        <p className="login-tagline">
+          Disaster Response and Resource Coordination Platform
+        </p>
 
-        <h2>Welcome Back</h2>
-        <p>Sign in to continue</p>
+        <h1 className="login-title">Welcome back</h1>
+        <p className="login-subtitle">Sign in to continue</p>
 
-        {error && <div className="login-error">{error}</div>}
+        {error && (
+          <div className="login-error" role="alert">
+            {error}
+          </div>
+        )}
 
-        <form onSubmit={handleSubmit}>
-          <label>Email Address</label>
+        <form onSubmit={handleSubmit} className="login-form">
+          <label htmlFor="login-email">Email address</label>
           <input
+            id="login-email"
             type="email"
+            autoComplete="username"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="Enter your email"
+            placeholder="you@example.com"
             required
           />
 
-          <label>Password</label>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Enter your password"
-            required
-          />
+          <label htmlFor="login-password">Password</label>
+          <div className="login-password-row">
+            <input
+              id="login-password"
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Enter your password"
+              required
+            />
+            <button
+              type="button"
+              className="login-toggle"
+              onClick={() => setShowPassword((v) => !v)}
+            >
+              {showPassword ? "Hide" : "Show"}
+            </button>
+          </div>
 
-          <button type="submit" disabled={submitting}>
+          <button type="submit" className="login-submit" disabled={submitting}>
             {submitting ? "Signing in..." : "Sign In"}
           </button>
         </form>
 
-        <p>
+        <p className="login-footer">
           New volunteer? <Link to="/register">Create an account</Link>
+        </p>
+        <p className="login-footer">
+          <Link to="/">&larr; Back to home</Link>
         </p>
       </div>
     </div>

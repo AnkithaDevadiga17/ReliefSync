@@ -13,9 +13,10 @@ import {
 
 import "../../styles/Modules.css";
 import "./Donations.css";
-import { apiFetch } from "../../services/api";
+import { apiFetch, API_BASE_URL } from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 
-const API = "http://127.0.0.1:5000/api";
+const API = API_BASE_URL;
 
 
 const emptyDonation = {
@@ -23,6 +24,8 @@ const emptyDonation = {
   donor_name: "",
   donor_contact: "",
   donation_type: "items",
+  payment_method: "cash",
+  transaction_reference: "",
   amount: "",
   item_description: "",
   quantity: "",
@@ -58,7 +61,24 @@ function formatDate(value) {
 }
 
 
+const PAYMENT_LABELS = {
+  upi: "UPI",
+  cash: "Cash",
+  bank_transfer: "Bank transfer",
+  cheque: "Cheque",
+  other: "Other",
+  in_kind: "In kind"
+};
+
+
 function Donations() {
+
+  const { user } = useAuth();
+
+  // Admin / coordinator manage; NGO can view and record its own entries.
+  const role = String(user?.role || "").toLowerCase();
+
+  const canManage = role === "admin" || role === "coordinator";
 
   const [donations, setDonations] = useState([]);
   const [distributions, setDistributions] = useState([]);
@@ -190,6 +210,8 @@ function Donations() {
       donor_name: donation.donor_name || "",
       donor_contact: donation.donor_contact || "",
       donation_type: donation.donation_type,
+      payment_method: donation.payment_method || "cash",
+      transaction_reference: donation.transaction_reference || "",
       amount: donation.amount ?? "",
       item_description: donation.item_description || "",
       quantity: donation.quantity ?? "",
@@ -581,19 +603,29 @@ function Donations() {
     {
       key: "paymentDetails",
       label: "Payment Details",
-      render: row => row.original.donation_source === "public"
-        ? `${row.original.donor_email || "—"} · ${row.original.transaction_reference || "No reference"}`
-        : "Offline / coordinator entry"
+      render: row => {
+        const d = row.original;
+        const method = PAYMENT_LABELS[d.payment_method] || "—";
+        const source = d.donation_source === "public" ? "Public" : "Manual entry";
+        const ref = d.transaction_reference ? ` · Ref ${d.transaction_reference}` : "";
+        const email = d.donation_source === "public" && d.donor_email ? ` · ${d.donor_email}` : "";
+        return `${method} (${source})${ref}${email}`;
+      }
+    },
+    {
+      key: "verifiedBy",
+      label: "Verified By",
+      render: row => row.original.verified_by_name || "—"
     },
     {
       key: "payment",
       label: "Payment Proof",
       render: row => row.original.payment_proof ? (
-        <a href={`http://localhost:5000/api/donations/${row.original.donation_id}/proof`} target="_blank" rel="noreferrer">View proof</a>
+        <a href={`${API_BASE_URL}/donations/${row.original.donation_id}/proof`} target="_blank" rel="noreferrer">View proof</a>
       ) : (row.original.donation_source === "public" ? "Not uploaded" : "—")
     },
 
-    {
+    ...(canManage ? [{
       key: "actions",
       label: "Actions",
       render: row => (
@@ -665,7 +697,7 @@ function Donations() {
         </div>
 
       )
-    }
+    }] : [])
 
   ];
 
@@ -721,6 +753,22 @@ function Donations() {
   const verifiedCount = donations.filter(
     d => d.donation_status === "verified"
   ).length;
+
+  const sumCash = (statuses) => donations
+    .filter(d =>
+      d.donation_type === "cash" &&
+      statuses.includes(d.donation_status)
+    )
+    .reduce((sum, d) => sum + Number(d.amount || 0), 0);
+
+  const verifiedCash = sumCash([
+    "verified", "partially_distributed", "distributed"
+  ]);
+
+  const pendingCash = sumCash(["pending"]);
+
+  const formatRupees = (value) =>
+    `₹${value.toLocaleString("en-IN")}`;
 
   const distributedCount = donations.filter(
     d => ["partially_distributed", "distributed"].includes(
@@ -781,6 +829,18 @@ function Donations() {
         <StatCard
           label="Distributed Donations"
           value={distributedCount}
+        />
+
+        <StatCard
+          label="Verified Cash Received"
+          value={formatRupees(verifiedCash)}
+          note="Verified cash donations only"
+        />
+
+        <StatCard
+          label="Cash Awaiting Verification"
+          value={formatRupees(pendingCash)}
+          note="Not counted as received"
         />
 
       </StatGrid>
@@ -863,6 +923,7 @@ function Donations() {
 
             {donationForm.donation_type === "cash" ? (
 
+              <>
               <label>
                 Cash Amount (₹)
                 <input
@@ -875,6 +936,42 @@ function Donations() {
                   required
                 />
               </label>
+
+              {!editingId && (
+                <>
+                  <label>
+                    Payment Method
+                    <select
+                      name="payment_method"
+                      value={donationForm.payment_method}
+                      onChange={handleDonationChange}
+                    >
+                      <option value="cash">Cash (in hand)</option>
+                      <option value="upi">UPI / QR</option>
+                      <option value="bank_transfer">Bank transfer</option>
+                      <option value="cheque">Cheque</option>
+                      <option value="other">Other</option>
+                    </select>
+                  </label>
+
+                  {["upi", "bank_transfer", "cheque"].includes(
+                    donationForm.payment_method
+                  ) && (
+                    <label>
+                      Transaction / Reference No. *
+                      <input
+                        name="transaction_reference"
+                        value={donationForm.transaction_reference}
+                        onChange={handleDonationChange}
+                        maxLength="120"
+                        placeholder="UPI reference, UTR or cheque number"
+                        required
+                      />
+                    </label>
+                  )}
+                </>
+              )}
+              </>
 
             ) : (
 
@@ -1198,14 +1295,16 @@ function Donations() {
             View where cash and donated items have been distributed.
           </p>
 
-          <button
-            type="button"
-            className="module-primary-button"
-            onClick={() => openDistributionForm()}
-            disabled={!eligibleDonations.length}
-          >
-            Distribute Donation
-          </button>
+          {canManage && (
+            <button
+              type="button"
+              className="module-primary-button"
+              onClick={() => openDistributionForm()}
+              disabled={!eligibleDonations.length}
+            >
+              Distribute Donation
+            </button>
+          )}
 
         </div>
 

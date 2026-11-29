@@ -747,7 +747,7 @@ function Disasters() {
           <div className="disaster-location-selector">
 
             <label htmlFor="disaster-location">
-              Affected Location *
+              Affected Area *
             </label>
 
             <div className="disaster-location-row">
@@ -761,10 +761,15 @@ function Disasters() {
               >
 
                 <option value="">
-                  Select a registered location
+                  Select an affected area
                 </option>
 
-                {locations.map(location => (
+                {/* Only affected geographical areas can be chosen here.
+                    Relief camps, shelters and volunteer home bases are
+                    operational sites and belong to an area instead. */}
+                {locations
+                  .filter(location => location.location_category !== "operational")
+                  .map(location => (
 
                   <option
                     key={location.location_id}

@@ -12,9 +12,10 @@ import {
 
 import "../../styles/Modules.css";
 import "./Analytics.css";
-import { apiFetch } from "../../services/api";
+import AnalyticsInsights from "./AnalyticsInsights";
+import { apiFetch, API_BASE_URL } from "../../services/api";
 
-const API = "http://127.0.0.1:5000/api";
+const API = API_BASE_URL;
 
 
 function Analytics() {
@@ -442,6 +443,8 @@ function Analytics() {
 
           </SectionCard>
 
+
+          <AnalyticsInsights />
 
           {lastUpdated && (
 

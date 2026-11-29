@@ -9,7 +9,7 @@
 .resource-error {
   padding: 12px 15px;
   margin: 0 0 16px;
-  border-radius: 7px;
+  border-radius: 3px;
   font-size: 13px;
 }
 
@@ -35,7 +35,7 @@
 }
 
 .resource-location-filter label {
-  color: #344054;
+  color: #4f6469;
   font-size: 13px;
   font-weight: 600;
 }
@@ -46,22 +46,22 @@
   box-sizing: border-box;
   padding: 11px 12px;
   border: 1px solid #d0d5dd;
-  border-radius: 6px;
+  border-radius: 3px;
   background: #fff;
-  color: #344054;
+  color: #4f6469;
   font: inherit;
   font-size: 13px;
 }
 
 .resource-location-filter select:focus {
   outline: none;
-  border-color: #2457a7;
-  box-shadow: 0 0 0 2px rgba(36, 87, 167, 0.12);
+  border-color: #0b3048;
+  box-shadow: 0 0 0 3px rgba(52, 123, 105, 0.25);
 }
 
 .resource-location-filter p {
   margin: 0;
-  color: #667085;
+  color: #687a7e;
   font-size: 12px;
 }
 
@@ -76,32 +76,32 @@
   padding: 18px 20px;
   margin-bottom: 20px;
   border: 1px solid #d8e4f5;
-  border-radius: 9px;
+  border-radius: 3px;
   background: #f7faff;
 }
 
 .resource-location-banner span:first-child {
-  color: #667085;
+  color: #687a7e;
   font-size: 12px;
 }
 
 .resource-location-banner h2 {
   margin: 5px 0;
-  color: #2457a7;
+  color: #0b3048;
   font-size: 21px;
 }
 
 .resource-location-banner p {
   margin: 0;
-  color: #667085;
+  color: #687a7e;
   font-size: 12px;
 }
 
 .resource-scope-label {
   padding: 7px 10px;
   border-radius: 20px;
-  background: #e7effb;
-  color: #2457a7;
+  background: #e3eee9;
+  color: #0b3048;
   font-size: 11px;
   font-weight: 600;
 }
@@ -115,24 +115,24 @@
   gap: 5px;
   margin: 20px 0 15px;
   padding: 14px 17px;
-  border-left: 4px solid #2457a7;
+  border-left: 4px solid #0b3048;
   background: #f7f9fc;
 }
 
 .resource-current-location span {
-  color: #667085;
+  color: #687a7e;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.4px;
 }
 
 .resource-current-location strong {
-  color: #172b4d;
+  color: #183746;
   font-size: 17px;
 }
 
 .resource-current-location small {
-  color: #667085;
+  color: #687a7e;
   font-size: 12px;
 }
 
@@ -141,7 +141,7 @@
 
 .resource-section-description {
   margin: -5px 0 15px;
-  color: #667085;
+  color: #687a7e;
   font-size: 13px;
   line-height: 1.5;
 }
@@ -160,7 +160,7 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-  color: #344054;
+  color: #4f6469;
   font-size: 13px;
   font-weight: 600;
 }
@@ -171,9 +171,9 @@
   box-sizing: border-box;
   padding: 10px 12px;
   border: 1px solid #d0d5dd;
-  border-radius: 6px;
+  border-radius: 3px;
   background: #fff;
-  color: #344054;
+  color: #4f6469;
   font: inherit;
   font-size: 13px;
 }
@@ -181,8 +181,8 @@
 .resource-form input:focus,
 .resource-form select:focus {
   outline: none;
-  border-color: #2457a7;
-  box-shadow: 0 0 0 2px rgba(36, 87, 167, 0.12);
+  border-color: #0b3048;
+  box-shadow: 0 0 0 3px rgba(52, 123, 105, 0.25);
 }
 
 .resource-form .full-width {
@@ -203,7 +203,7 @@
 .resource-cancel-button {
   padding: 10px 15px;
   border: 1px solid #cfd6df;
-  border-radius: 6px;
+  border-radius: 3px;
   background: #fff;
   color: #4f5b6b;
   cursor: pointer;
@@ -234,7 +234,7 @@
 .resource-delete-button {
   padding: 7px 11px;
   border: 1px solid #cfd6df;
-  border-radius: 5px;
+  border-radius: 3px;
   background: #fff;
   cursor: pointer;
   font-size: 12px;
@@ -242,13 +242,13 @@
 }
 
 .resource-edit-button {
-  color: #2457a7;
-  background: #e7effb;
-  border-color: #d4e3f8;
+  color: #0b3048;
+  background: #e3eee9;
+  border-color: #cbd5d0;
 }
 
 .resource-edit-button:hover {
-  background: #d4e3f8;
+  background: #cbd5d0;
 }
 
 .resource-delete-button {
@@ -273,7 +273,7 @@
   padding: 18px;
   margin: 18px 0;
   border: 1px solid #f0d7a5;
-  border-radius: 8px;
+  border-radius: 3px;
   background: #fff8e8;
   color: #8a5b12;
 }
@@ -317,3 +317,7 @@
   }
 
 }
+/* Dashboard-consistent look */
+.resources-page .module-page-header h1 { font-family: Georgia, serif; font-weight: 600; color: #0b3048; }
+.resources-page .module-section-card, .resources-page .module-stat-card { border-radius: 3px; box-shadow: none; border-color: #dce3df; }
+.resources-page .module-status { border-radius: 3px; }

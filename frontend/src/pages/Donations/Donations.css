@@ -12,14 +12,14 @@
 .donation-cancel-button {
   padding: 7px 10px;
   border: 1px solid #cfd6df;
-  border-radius: 5px;
+  border-radius: 3px;
   background: white;
   cursor: pointer;
   font-size: 12px;
 }
 
 .donation-edit-button {
-  color: #2457a7;
+  color: #0b3048;
 }
 
 .donation-verify-button {
@@ -59,19 +59,19 @@
 
 .donation-distribution-heading p {
   margin: 0;
-  color: #667085;
+  color: #687a7e;
 }
 
 .donation-notice {
   padding: 10px 13px;
-  border-radius: 6px;
+  border-radius: 3px;
   background: #e1f4e7;
   color: #216b3a;
 }
 
 .donation-error {
   padding: 10px 13px;
-  border-radius: 6px;
+  border-radius: 3px;
   background: #fbe5e5;
   color: #963535;
 }

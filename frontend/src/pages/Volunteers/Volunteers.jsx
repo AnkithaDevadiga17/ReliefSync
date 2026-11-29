@@ -103,6 +103,11 @@ function Volunteers() {
 
   const [locationSummary, setLocationSummary] = useState([]);
 
+  // Assignment form (disaster -> affected area -> volunteer)
+  const [formAreas, setFormAreas] = useState([]);
+
+  const [areaVolunteers, setAreaVolunteers] = useState([]);
+
 
   // ----------------------------------------
   // LOCATION FILTER
@@ -370,38 +375,24 @@ function Volunteers() {
 
   const formVolunteers = useMemo(() => {
 
-    if (!assignmentForm.location_id) return [];
-
-    return volunteers.filter(volunteer =>
-
-      String(volunteer.location_id) ===
-        String(assignmentForm.location_id)
-      &&
+    return areaVolunteers.filter(volunteer =>
       volunteer.availability === "available"
-
     );
 
-  }, [volunteers, assignmentForm.location_id]);
+  }, [areaVolunteers]);
 
 
   // ----------------------------------------
-  // FORM LOCATION-SCOPED DISASTERS
+  // FORM DISASTERS (disaster is chosen first)
   // ----------------------------------------
 
   const formDisasters = useMemo(() => {
 
-    if (!assignmentForm.location_id) return [];
-
     return disasters.filter(disaster =>
-
-      String(disaster.location_id) ===
-        String(assignmentForm.location_id)
-      &&
       !["resolved", "closed"].includes(disaster.status)
-
     );
 
-  }, [disasters, assignmentForm.location_id]);
+  }, [disasters]);
 
 
   // ----------------------------------------
@@ -651,16 +642,11 @@ function Volunteers() {
 
   const handleAddAssignment = () => {
 
-    setAssignmentForm({
+    setAssignmentForm({ ...emptyAssignment });
 
-      ...emptyAssignment,
+    setFormAreas([]);
 
-      location_id:
-        selectedLocationId !== "All"
-          ? selectedLocationId
-          : ""
-
-    });
+    setAreaVolunteers([]);
 
     setError("");
 
@@ -677,7 +663,7 @@ function Volunteers() {
   // ASSIGNMENT FORM INPUTS
   // ----------------------------------------
 
-  const handleAssignmentChange = (e) => {
+  const handleAssignmentChange = async (e) => {
 
     const { name, value } = e.target;
 
@@ -687,14 +673,60 @@ function Volunteers() {
 
       [name]: value,
 
+      ...(name === "disaster_id"
+        ? { location_id: "", volunteer_id: "" }
+        : {}),
+
       ...(name === "location_id"
-        ? {
-            volunteer_id: "",
-            disaster_id: ""
-          }
+        ? { volunteer_id: "" }
         : {})
 
     }));
+
+
+    try {
+
+      // Step 1: disaster chosen -> load its affected areas.
+      if (name === "disaster_id") {
+
+        setFormAreas([]);
+
+        setAreaVolunteers([]);
+
+        if (value) {
+
+          const response = await apiRequest(
+            `/locations?disaster_id=${encodeURIComponent(value)}`
+          );
+
+          setFormAreas(response.data || []);
+
+        }
+
+      }
+
+      // Step 2: area chosen -> load volunteers based in that area.
+      if (name === "location_id") {
+
+        setAreaVolunteers([]);
+
+        if (value) {
+
+          const response = await apiRequest(
+            `/volunteers?location_id=${encodeURIComponent(value)}`
+          );
+
+          setAreaVolunteers(response.data || []);
+
+        }
+
+      }
+
+    } catch (err) {
+
+      setError(err.message || "Unable to load assignment options.");
+
+    }
 
   };
 
@@ -720,7 +752,7 @@ function Volunteers() {
     ) {
 
       setError(
-        "Select a location, available volunteer, disaster and assigned role."
+        "Select a disaster, affected area, available volunteer and assigned role."
       );
 
       return;
@@ -745,7 +777,7 @@ function Volunteers() {
     if (!volunteer || !disaster) {
 
       setError(
-        "The selected volunteer and disaster must belong to the same location."
+        "The selected volunteer must be based in an area affected by the selected disaster."
       );
 
       return;
@@ -860,46 +892,17 @@ function Volunteers() {
   // LOCATION-SCOPED VOLUNTEERS
   // ----------------------------------------
 
-  const scopedVolunteers = useMemo(() => {
-
-    if (
-      !selectedLocationId ||
-      selectedLocationId === "All"
-    ) {
-      return volunteers;
-    }
-
-    return volunteers.filter(volunteer =>
-
-      String(volunteer.location_id) ===
-      String(selectedLocationId)
-
-    );
-
-  }, [volunteers, selectedLocationId]);
+  // The API already returns only this area's volunteers (including
+  // volunteers based at the area's operational sites).
+  const scopedVolunteers = volunteers;
 
 
   // ----------------------------------------
   // LOCATION-SCOPED ASSIGNMENTS
   // ----------------------------------------
 
-  const scopedAssignments = useMemo(() => {
-
-    if (
-      !selectedLocationId ||
-      selectedLocationId === "All"
-    ) {
-      return assignments;
-    }
-
-    return assignments.filter(assignment =>
-
-      String(assignment.disaster_location_id) ===
-      String(selectedLocationId)
-
-    );
-
-  }, [assignments, selectedLocationId]);
+  // The API already scopes assignments to disasters of the selected area.
+  const scopedAssignments = assignments;
 
 
   // ----------------------------------------
@@ -1789,18 +1792,7 @@ function Volunteers() {
                 type="button"
                 className="module-primary-button"
                 onClick={handleAddAssignment}
-                disabled={
-                  !scopedVolunteers.some(
-                    volunteer => volunteer.availability === "available"
-                  ) ||
-                  !disasters.some(disaster =>
-                    (
-                      selectedLocationId === "All" ||
-                      String(disaster.location_id) === selectedLocationId
-                    ) &&
-                    !["resolved", "closed"].includes(disaster.status)
-                  )
-                }
+                disabled={formDisasters.length === 0}
               >
                 + Assign Volunteer
               </button>
@@ -1818,32 +1810,71 @@ function Volunteers() {
               >
 
                 <label>
-                  Location *
+                  Select Disaster *
+
+                  <select
+                    name="disaster_id"
+                    value={assignmentForm.disaster_id}
+                    onChange={handleAssignmentChange}
+                    required
+                  >
+
+                    <option value="">
+                      Select Disaster
+                    </option>
+
+                    {formDisasters.map(disaster => (
+
+                      <option
+                        key={disaster.disaster_id}
+                        value={String(disaster.disaster_id)}
+                      >
+                        {disaster.disaster_type} — {disaster.location_name}
+                      </option>
+
+                    ))}
+
+                  </select>
+
+                </label>
+
+
+                <label>
+                  Affected Area *
 
                   <select
                     name="location_id"
                     value={assignmentForm.location_id}
                     onChange={handleAssignmentChange}
                     required
-                    disabled={isCoordinator}
+                    disabled={!assignmentForm.disaster_id}
                   >
 
                     <option value="">
-                      Select Location
+                      Select Affected Area
                     </option>
 
-                    {locations.map(location => (
+                    {formAreas.map(area => (
 
                       <option
-                        key={location.location_id}
-                        value={String(location.location_id)}
+                        key={area.location_id}
+                        value={String(area.location_id)}
                       >
-                        {location.location_name}, {location.district}
+                        {area.location_name}, {area.district}
                       </option>
 
                     ))}
 
                   </select>
+
+                  {assignmentForm.disaster_id &&
+                    formAreas.length === 0 && (
+
+                    <small className="volunteer-hint">
+                      No affected areas are linked to this disaster.
+                    </small>
+
+                  )}
 
                 </label>
 
@@ -1870,6 +1901,9 @@ function Volunteers() {
                         value={String(volunteer.volunteer_id)}
                       >
                         {volunteer.full_name}
+                        {volunteer.location_name
+                          ? ` (${volunteer.location_name})`
+                          : ""}
                         {volunteer.skills
                           ? ` — ${volunteer.skills}`
                           : ""}
@@ -1883,47 +1917,7 @@ function Volunteers() {
                     formVolunteers.length === 0 && (
 
                     <small className="volunteer-hint">
-                      No available volunteers in this location.
-                    </small>
-
-                  )}
-
-                </label>
-
-
-                <label>
-                  Select Disaster *
-
-                  <select
-                    name="disaster_id"
-                    value={assignmentForm.disaster_id}
-                    onChange={handleAssignmentChange}
-                    required
-                    disabled={!assignmentForm.location_id}
-                  >
-
-                    <option value="">
-                      Select Disaster
-                    </option>
-
-                    {formDisasters.map(disaster => (
-
-                      <option
-                        key={disaster.disaster_id}
-                        value={String(disaster.disaster_id)}
-                      >
-                        {disaster.disaster_type} — {disaster.location_name}
-                      </option>
-
-                    ))}
-
-                  </select>
-
-                  {assignmentForm.location_id &&
-                    formDisasters.length === 0 && (
-
-                    <small className="volunteer-hint">
-                      No active disasters are registered in this location.
+                      No available volunteers in this affected area.
                     </small>
 
                   )}

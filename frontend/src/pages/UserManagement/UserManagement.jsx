@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from "react";
 import { apiRequest } from "../../services/api";
+import "./UserManagement.css";
 
 function UserManagement() {
   const [users, setUsers] = useState([]);
@@ -9,6 +10,12 @@ function UserManagement() {
   const [message, setMessage] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // Assigned scope (coordinator / NGO)
+  const [scopeUser, setScopeUser] = useState(null);
+  const [scopeRows, setScopeRows] = useState([]);
+  const [scopeLoading, setScopeLoading] = useState(false);
+  const [scopeSaving, setScopeSaving] = useState(false);
 
   const [form, setForm] = useState({
     full_name: "",
@@ -106,100 +113,204 @@ function UserManagement() {
     (user) => user.role === "ngo"
   ).length;
 
+  // Display helpers (appearance only)
+  const roleLabels = {
+    admin: "Admin",
+    coordinator: "Coordinator",
+    ngo: "NGO",
+    volunteer: "Volunteer",
+  };
+
+  function formatDate(value) {
+    if (!value) return "-";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+      ? "-"
+      : date.toLocaleDateString("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        });
+  }
+
+  const openScope = async (user) => {
+    setError("");
+    setMessage("");
+    setScopeUser(user);
+    setScopeRows([]);
+    setScopeLoading(true);
+
+    try {
+      const data = await apiRequest(`/users/${user.user_id}/scope`);
+
+      setScopeRows(
+        (data.data || []).map((row) => ({
+          ...row,
+          // empty list = every area of that disaster
+          selectedAreas: new Set(row.area_ids || [])
+        }))
+      );
+    } catch (err) {
+      setError(err.message || "Unable to load assigned scope.");
+      setScopeUser(null);
+    } finally {
+      setScopeLoading(false);
+    }
+  };
+
+  const toggleScopeDisaster = (disasterId) => {
+    setScopeRows((rows) =>
+      rows.map((row) =>
+        row.disaster_id === disasterId
+          ? { ...row, assigned: !row.assigned, selectedAreas: new Set() }
+          : row
+      )
+    );
+  };
+
+  const toggleScopeArea = (disasterId, locationId) => {
+    setScopeRows((rows) =>
+      rows.map((row) => {
+        if (row.disaster_id !== disasterId) return row;
+        const next = new Set(row.selectedAreas);
+        if (next.has(locationId)) next.delete(locationId);
+        else next.add(locationId);
+        return { ...row, selectedAreas: next };
+      })
+    );
+  };
+
+  const saveScope = async () => {
+    try {
+      setScopeSaving(true);
+      setError("");
+
+      const disasters = scopeRows
+        .filter((row) => row.assigned)
+        .map((row) => ({
+          disaster_id: row.disaster_id,
+          // Every area ticked = no narrowing, so new areas stay in scope.
+          area_ids:
+            row.selectedAreas.size === row.areas.length
+              ? []
+              : Array.from(row.selectedAreas)
+        }));
+
+      const data = await apiRequest(`/users/${scopeUser.user_id}/scope`, {
+        method: "PUT",
+        body: JSON.stringify({ disasters })
+      });
+
+      setMessage(data.message || "Assigned scope saved.");
+      setScopeUser(null);
+    } catch (err) {
+      setError(err.message || "Unable to save assigned scope.");
+    } finally {
+      setScopeSaving(false);
+    }
+  };
+
   return (
-    <div className="module-page">
-      <header>
-        <h1>User Management</h1>
-        <p>
-          Manage ReliefSync accounts, roles and user access.
-        </p>
-      </header>
-
-      {error && <p role="alert"><strong>{error}</strong></p>}
-      {message && <p role="status">{message}</p>}
-
-      <section>
-        <h2>User Overview</h2>
-
-        <div className="stat-grid">
-          <article>
-            <h3>Total Users</h3>
-            <p>{users.length}</p>
-          </article>
-
-          <article>
-            <h3>Active Users</h3>
-            <p>{activeUsers}</p>
-          </article>
-
-          <article>
-            <h3>Coordinators</h3>
-            <p>{coordinators}</p>
-          </article>
-
-          <article>
-            <h3>NGOs</h3>
-            <p>{ngos}</p>
-          </article>
+    <div className="module-page um-page">
+      <header className="um-header">
+        <div>
+          <h1>User Management</h1>
+          <p>Manage ReliefSync accounts, roles and user access.</p>
         </div>
-      </section>
-
-      <section>
-        <h2>Manage Accounts</h2>
 
         <button
           type="button"
+          className={showForm ? "um-btn um-btn-secondary" : "um-btn um-btn-primary"}
           onClick={() => setShowForm(!showForm)}
         >
           {showForm ? "Cancel" : "+ Add New User"}
         </button>
+      </header>
 
-        {showForm && (
-          <form onSubmit={handleCreateUser}>
-            <h3>Create Account</h3>
+      {error && (
+        <div className="um-alert um-alert-error" role="alert">
+          {error}
+        </div>
+      )}
+      {message && (
+        <div className="um-alert um-alert-success" role="status">
+          {message}
+        </div>
+      )}
 
-            <p>
+      <section className="um-stats" aria-label="User overview">
+        <article className="um-stat">
+          <span className="um-stat-label">Total Users</span>
+          <strong className="um-stat-value">{users.length}</strong>
+        </article>
+
+        <article className="um-stat">
+          <span className="um-stat-label">Active Users</span>
+          <strong className="um-stat-value">{activeUsers}</strong>
+        </article>
+
+        <article className="um-stat">
+          <span className="um-stat-label">Coordinators</span>
+          <strong className="um-stat-value">{coordinators}</strong>
+        </article>
+
+        <article className="um-stat">
+          <span className="um-stat-label">NGOs</span>
+          <strong className="um-stat-value">{ngos}</strong>
+        </article>
+      </section>
+
+      {showForm && (
+        <section className="um-card">
+          <h2>Create Account</h2>
+          <p className="um-card-note">
+            New accounts can be Coordinator or NGO. Volunteers register
+            themselves from the public registration page.
+          </p>
+
+          <form className="um-form" onSubmit={handleCreateUser}>
+            <div className="um-field">
               <label htmlFor="full_name">Full Name</label>
-              <br />
               <input
                 id="full_name"
                 name="full_name"
+                placeholder="e.g. Akshay Kumar"
                 value={form.full_name}
                 onChange={handleChange}
                 required
               />
-            </p>
+            </div>
 
-            <p>
+            <div className="um-field">
               <label htmlFor="email">Email Address</label>
-              <br />
               <input
                 id="email"
                 name="email"
                 type="email"
+                placeholder="name@example.com"
                 value={form.email}
                 onChange={handleChange}
                 required
               />
-            </p>
+            </div>
 
-            <p>
+            <div className="um-field">
               <label htmlFor="password">Temporary Password</label>
-              <br />
               <input
                 id="password"
                 name="password"
                 type="password"
                 minLength={8}
+                placeholder="At least 8 characters"
                 value={form.password}
                 onChange={handleChange}
                 required
               />
-            </p>
+              <small>The user can change it later from My profile.</small>
+            </div>
 
-            <p>
+            <div className="um-field">
               <label htmlFor="role">Account Role</label>
-              <br />
               <select
                 id="role"
                 name="role"
@@ -209,25 +320,43 @@ function UserManagement() {
                 <option value="coordinator">Coordinator</option>
                 <option value="ngo">NGO</option>
               </select>
-            </p>
+            </div>
 
-            <button type="submit" disabled={submitting}>
-              {submitting ? "Creating..." : "Create Account"}
-            </button>
+            <div className="um-form-actions">
+              <button
+                type="submit"
+                className="um-btn um-btn-primary"
+                disabled={submitting}
+              >
+                {submitting ? "Creating..." : "Create Account"}
+              </button>
+              <button
+                type="button"
+                className="um-btn um-btn-secondary"
+                onClick={() => setShowForm(false)}
+              >
+                Cancel
+              </button>
+            </div>
           </form>
-        )}
-      </section>
+        </section>
+      )}
 
-      <section>
-        <h2>Registered Users</h2>
+      <section className="um-card">
+        <div className="um-card-head">
+          <h2>Registered Users</h2>
+          {!loading && users.length > 0 && (
+            <span className="um-count">{users.length} accounts</span>
+          )}
+        </div>
 
         {loading ? (
-          <p>Loading users...</p>
+          <p className="um-empty">Loading users...</p>
         ) : users.length === 0 ? (
-          <p>No registered users found.</p>
+          <p className="um-empty">No registered users found.</p>
         ) : (
-          <div>
-            <table>
+          <div className="um-table-wrap">
+            <table className="um-table">
               <thead>
                 <tr>
                   <th>ID</th>
@@ -235,7 +364,8 @@ function UserManagement() {
                   <th>Email</th>
                   <th>Role</th>
                   <th>Status</th>
-                  <th>Action</th>
+                  <th>Created</th>
+                  <th className="um-col-action">Action</th>
                 </tr>
               </thead>
 
@@ -243,24 +373,56 @@ function UserManagement() {
                 {users.map((user) => (
                   <tr key={user.user_id}>
                     <td>{user.user_id}</td>
-                    <td>{user.full_name}</td>
-                    <td>{user.email}</td>
-                    <td>{user.role}</td>
+                    <td className="um-name">{user.full_name}</td>
+                    <td className="um-email">{user.email}</td>
                     <td>
-                      {Boolean(user.is_active) ? "Active" : "Inactive"}
+                      <span className={`um-badge um-role-${user.role}`}>
+                        {roleLabels[user.role] || user.role}
+                      </span>
                     </td>
                     <td>
+                      <span
+                        className={`um-badge ${
+                          Boolean(user.is_active)
+                            ? "um-status-active"
+                            : "um-status-inactive"
+                        }`}
+                      >
+                        {Boolean(user.is_active) ? "Active" : "Inactive"}
+                      </span>
+                    </td>
+                    <td>{formatDate(user.created_at)}</td>
+                    <td className="um-col-action">
                       {user.role === "admin" ? (
-                        "Protected"
+                        <span className="um-protected">Protected</span>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => toggleStatus(user)}
-                        >
-                          {Boolean(user.is_active)
-                            ? "Deactivate"
-                            : "Activate"}
-                        </button>
+                        <>
+                          {(user.role === "coordinator" ||
+                            user.role === "ngo") && (
+                            <button
+                              type="button"
+                              className="um-btn um-btn-small um-btn-secondary"
+                              onClick={() => openScope(user)}
+                              style={{ marginRight: "8px" }}
+                            >
+                              Assigned scope
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            className={`um-btn um-btn-small ${
+                              Boolean(user.is_active)
+                                ? "um-btn-danger"
+                                : "um-btn-success"
+                            }`}
+                            onClick={() => toggleStatus(user)}
+                          >
+                            {Boolean(user.is_active)
+                              ? "Deactivate"
+                              : "Activate"}
+                          </button>
+                        </>
                       )}
                     </td>
                   </tr>
@@ -270,6 +432,79 @@ function UserManagement() {
           </div>
         )}
       </section>
+
+      {scopeUser && (
+        <section className="um-card um-scope-card">
+          <div className="um-card-head">
+            <h2>Assigned scope — {scopeUser.full_name}</h2>
+          </div>
+
+          <p className="um-card-note">
+            This {scopeUser.role} can only see and work on the disasters ticked
+            below. Tick specific areas to narrow further; with no area ticked
+            (or all ticked) every area of that disaster is allowed. A user with
+            nothing ticked sees no disaster data.
+          </p>
+
+          {scopeLoading ? (
+            <p className="um-empty">Loading...</p>
+          ) : scopeRows.length === 0 ? (
+            <p className="um-empty">No disasters exist yet.</p>
+          ) : (
+            <div className="um-scope-list">
+              {scopeRows.map((row) => (
+                <div className="um-scope-row" key={row.disaster_id}>
+                  <label className="um-scope-disaster">
+                    <input
+                      type="checkbox"
+                      checked={row.assigned}
+                      onChange={() => toggleScopeDisaster(row.disaster_id)}
+                    />
+                    {" "}
+                    <strong>{row.disaster_type}</strong> (#{row.disaster_id}) — {row.status}
+                  </label>
+
+                  {row.assigned && row.areas.length > 0 && (
+                    <div className="um-scope-areas">
+                      {row.areas.map((area) => (
+                        <label key={area.location_id}>
+                          <input
+                            type="checkbox"
+                            checked={row.selectedAreas.has(area.location_id)}
+                            onChange={() =>
+                              toggleScopeArea(row.disaster_id, area.location_id)
+                            }
+                          />
+                          {" "}{area.location_name}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="um-form-actions">
+            <button
+              type="button"
+              className="um-btn um-btn-primary"
+              onClick={saveScope}
+              disabled={scopeSaving || scopeLoading}
+            >
+              {scopeSaving ? "Saving..." : "Save scope"}
+            </button>
+            <button
+              type="button"
+              className="um-btn um-btn-secondary"
+              onClick={() => setScopeUser(null)}
+              disabled={scopeSaving}
+            >
+              Cancel
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

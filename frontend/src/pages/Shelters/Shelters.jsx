@@ -17,7 +17,16 @@ import "../../styles/Modules.css";
 import "./Shelters.css";
 
 
+// An area is "nearly full" from this occupancy percentage upward.
+const NEAR_FULL_PERCENT = 80;
+
+// Operational site types where a shelter can be placed (besides the
+// affected area itself).
+const SHELTER_SITE_TYPES = ["Relief Camp Site", "Shelter"];
+
 const emptyForm = {
+  disaster_id: "",
+  area_id: "",
   location_id: "",
   shelter_name: "",
   address: "",
@@ -36,15 +45,42 @@ function formatNumber(value) {
 }
 
 
+function disasterLabel(disaster) {
+
+  return `#${disaster.disaster_id} ${disaster.disaster_type} - ` +
+    `${disaster.location_name || "Unknown area"} ` +
+    `(${disaster.severity}, ${disaster.status})`;
+
+}
+
+
+// Decide whether an area needs additional shelters.
+// Rule (shown on the page): the area has no shelter, OR no operational
+// shelter has free space, OR overall occupancy is at least 80%.
+function getAreaNeed(stats) {
+
+  if (stats.count === 0) {
+    return { needs: true, label: "No shelters" };
+  }
+
+  if (stats.openWithSpace === 0) {
+    return { needs: true, label: "No open space" };
+  }
+
+  if (stats.percent >= NEAR_FULL_PERCENT) {
+    return { needs: true, label: `Nearly full (${stats.percent}%)` };
+  }
+
+  return { needs: false, label: "Adequate" };
+
+}
+
+
 function Shelters() {
 
   const { user } = useAuth();
 
   const role = user?.role?.toLowerCase();
-
-  const isAdmin = role === "admin";
-
-  const isCoordinator = role === "coordinator";
 
   const isVolunteer = role === "volunteer";
 
@@ -63,7 +99,7 @@ function Shelters() {
 
   const [locations, setLocations] = useState([]);
 
-  const [locationSummary, setLocationSummary] = useState([]);
+  const [disasters, setDisasters] = useState([]);
 
   const [assignedLocation, setAssignedLocation] = useState(null);
 
@@ -72,11 +108,15 @@ function Shelters() {
   // FILTERS
   // ----------------------------------------
 
-  // Admin/NGO initially see all.
-  // Coordinator must select their monitoring location.
-  // Volunteer is automatically assigned by the backend.
-  const [selectedLocationId, setSelectedLocationId] =
-    useState(isCoordinator ? "" : "All");
+  // Admin / coordinator / NGO: choose a disaster first, then an area.
+  //   selectedDisasterId: "" (nothing chosen), "all", or a disaster id
+  //   selectedAreaId:     "All" or an affected-area id
+  const [selectedDisasterId, setSelectedDisasterId] = useState("");
+
+  const [selectedAreaId, setSelectedAreaId] = useState("All");
+
+  // Volunteer: the backend assigns their location automatically.
+  const [selectedLocationId, setSelectedLocationId] = useState("");
 
   const [search, setSearch] = useState("");
 
@@ -120,10 +160,6 @@ function Shelters() {
 
       setShelters(shelterResponse.data || []);
 
-      setLocationSummary(
-        shelterResponse.location_summary || []
-      );
-
       const scope = shelterResponse.scope || {};
 
       setAssignedLocation(scope.assigned_location || null);
@@ -143,10 +179,15 @@ function Shelters() {
 
       } else {
 
-        // Managers use the shared Location Management API.
-        const locationResponse = await apiRequest("/locations");
+        // Managers use the shared Location Management and Disaster APIs.
+        const [locationResponse, disasterResponse] = await Promise.all([
+          apiRequest("/locations"),
+          apiRequest("/disasters")
+        ]);
 
         setLocations(locationResponse.data || []);
+
+        setDisasters(disasterResponse.data || []);
 
       }
 
@@ -171,52 +212,101 @@ function Shelters() {
 
 
   // ----------------------------------------
-  // SELECTED LOCATION
+  // DISASTER -> AFFECTED AREAS
   // ----------------------------------------
 
-  const selectedLocation = useMemo(() => {
+  // Affected (geographical) areas that belong to the selected disaster.
+  const areaList = useMemo(() => {
 
-    if (isVolunteer) {
-      return assignedLocation;
+    if (isVolunteer || !selectedDisasterId) {
+      return [];
     }
 
-    return locations.find(
-      location =>
-        String(location.location_id) === selectedLocationId
-    ) || null;
+    return locations.filter(location =>
+      location.location_category !== "operational" &&
+      (
+        selectedDisasterId === "all" ||
+        (location.disaster_ids || []).includes(
+          Number(selectedDisasterId)
+        )
+      )
+    );
 
-  }, [
-    isVolunteer,
-    assignedLocation,
-    locations,
-    selectedLocationId
-  ]);
+  }, [isVolunteer, locations, selectedDisasterId]);
 
 
-  const locationSelected =
-    isAdmin ||
-    !isCoordinator && selectedLocationId === "All" ||
-    Boolean(selectedLocationId);
+  const selectedDisaster = disasters.find(
+    disaster => String(disaster.disaster_id) === selectedDisasterId
+  ) || null;
+
+
+  const selectedArea = areaList.find(
+    area => String(area.location_id) === selectedAreaId
+  ) || null;
+
+
+  const selectedLocation = isVolunteer
+    ? assignedLocation
+    : selectedArea;
+
+
+  const locationSelected = isVolunteer
+    ? true
+    : selectedDisasterId !== "";
 
 
   // ----------------------------------------
-  // LOCATION-WISE SHELTER FILTER
+  // SHELTERS OF THE SELECTED DISASTER / AREA
   // ----------------------------------------
+
+  // Shelters whose affected area belongs to the selected disaster.
+  const disasterShelters = useMemo(() => {
+
+    if (isVolunteer) {
+      return shelters;
+    }
+
+    const areaIds = new Set(
+      areaList.map(area => area.location_id)
+    );
+
+    return shelters.filter(
+      shelter => areaIds.has(shelter.area_id)
+    );
+
+  }, [isVolunteer, shelters, areaList]);
+
 
   const locationShelters = useMemo(() => {
 
-    if (!selectedLocationId || selectedLocationId === "All") {
+    if (isVolunteer) {
 
-      return shelters;
+      if (!selectedLocationId) {
+        return shelters;
+      }
+
+      return shelters.filter(
+        shelter =>
+          String(shelter.location_id) === selectedLocationId
+      );
 
     }
 
-    return shelters.filter(
-      shelter =>
-        String(shelter.location_id) === selectedLocationId
+    if (selectedAreaId === "All") {
+      return disasterShelters;
+    }
+
+    return disasterShelters.filter(
+      shelter => String(shelter.area_id) === selectedAreaId
     );
 
-  }, [shelters, selectedLocationId]);
+  }, [
+    isVolunteer,
+    shelters,
+    selectedLocationId,
+    disasterShelters,
+    selectedAreaId
+  ]);
 
 
   // ----------------------------------------
@@ -233,6 +323,7 @@ function Shelters() {
         shelter.shelter_id,
         shelter.shelter_name,
         shelter.location_name,
+        shelter.area_name,
         shelter.district,
         shelter.state,
         shelter.address
@@ -260,17 +351,13 @@ function Shelters() {
 
 
   // ----------------------------------------
-  // LOCATION-WISE STATISTICS
+  // STATISTICS FOR THE SELECTED AREA(S)
   // ----------------------------------------
 
   const totalShelters = locationShelters.length;
 
   const operationalShelters = locationShelters.filter(
     shelter => shelter.status === "operational"
-  ).length;
-
-  const fullShelters = locationShelters.filter(
-    shelter => shelter.status === "full"
   ).length;
 
   const totalCapacity = locationShelters.reduce(
@@ -297,43 +384,60 @@ function Shelters() {
 
 
   // ----------------------------------------
-  // LOCATION OVERVIEW DATA
+  // CAPACITY BY AFFECTED AREA
   // ----------------------------------------
 
-  const overviewRows = locationSummary.map(location => ({
+  const areaRows = areaList.map(area => {
 
-    locationId: location.location_id,
+    const areaShelters = disasterShelters.filter(
+      shelter => shelter.area_id === area.location_id
+    );
 
-    name: location.location_name,
+    const capacity = areaShelters.reduce(
+      (sum, shelter) => sum + Number(shelter.capacity || 0), 0
+    );
 
-    district: location.district,
+    const occupied = areaShelters.reduce(
+      (sum, shelter) => sum + Number(shelter.occupied_count || 0), 0
+    );
 
-    state: location.state,
+    const stats = {
+      count: areaShelters.length,
+      capacity,
+      occupied,
+      available: areaShelters.reduce(
+        (sum, shelter) => sum + Number(shelter.available || 0), 0
+      ),
+      percent: capacity > 0
+        ? Math.round((occupied / capacity) * 100)
+        : 0,
+      openWithSpace: areaShelters.filter(
+        shelter =>
+          shelter.status === "operational" &&
+          Number(shelter.available || 0) > 0
+      ).length
+    };
 
-    shelters: location.total_shelters,
+    return {
+      areaId: area.location_id,
+      name: area.location_name,
+      district: area.district,
+      ...stats,
+      need: getAreaNeed(stats),
+      original: area
+    };
 
-    capacity: location.total_capacity,
-
-    occupied: location.total_occupied,
-
-    available: location.total_available,
-
-    operational: location.operational_shelters,
-
-    full: location.full_shelters,
-
-    closed: location.closed_shelters,
-
-    original: location
-
-  }));
+  });
 
 
-  const overviewColumns = [
+  const areasNeedingShelters = areaRows.filter(row => row.need.needs);
+
+
+  const areaColumns = [
 
     {
       key: "name",
-      label: "Location"
+      label: "Affected Area"
     },
 
     {
@@ -342,7 +446,7 @@ function Shelters() {
     },
 
     {
-      key: "shelters",
+      key: "count",
       label: "Shelters"
     },
 
@@ -362,16 +466,111 @@ function Shelters() {
     },
 
     {
-      key: "operational",
-      label: "Operational"
+      key: "percent",
+      label: "Occupancy",
+      render: row => `${row.percent}%`
     },
 
     {
-      key: "full",
-      label: "Full"
+      key: "need",
+      label: "Shelter Need",
+      render: row => (
+        <span
+          className={
+            "shelter-need " +
+            (row.need.needs ? "shelter-need-yes" : "shelter-need-ok")
+          }
+        >
+          {row.need.needs ? "Needs more shelters: " : ""}
+          {row.need.label}
+        </span>
+      )
+    },
+
+    {
+      key: "areaActions",
+      label: "Actions",
+      render: row => (
+        <div className="shelter-actions">
+
+          <button
+            type="button"
+            className="shelter-edit-button"
+            onClick={() => setSelectedAreaId(String(row.areaId))}
+          >
+            View shelters
+          </button>
+
+          {canManage && (
+            <button
+              type="button"
+              className="shelter-edit-button"
+              onClick={() => handleAdd(row.areaId)}
+            >
+              + Add shelter
+            </button>
+          )}
+
+        </div>
+      )
     }
 
   ];
+
+
+  // ----------------------------------------
+  // SELECTION HANDLERS
+  // ----------------------------------------
+
+  const handleDisasterSelect = (e) => {
+
+    // Changing the disaster resets the area, so areas and shelters
+    // of different disasters are never mixed.
+    setSelectedDisasterId(e.target.value);
+
+    setSelectedAreaId("All");
+
+    setSearch("");
+
+    setStatusFilter("All");
+
+  };
+
+
+  // ----------------------------------------
+  // FORM LISTS (disaster -> area -> shelter site)
+  // ----------------------------------------
+
+  const formDisasterAreas = locations.filter(location =>
+    location.location_category !== "operational" &&
+    formData.disaster_id !== "" &&
+    (location.disaster_ids || []).includes(
+      Number(formData.disaster_id)
+    )
+  );
+
+
+  const formSites = formData.area_id === ""
+    ? []
+    : locations.filter(location =>
+        String(location.parent_location_id) === formData.area_id &&
+        SHELTER_SITE_TYPES.includes(location.location_type)
+      );
+
+
+  // When editing an older shelter that sits at a site no longer offered
+  // (for example a volunteer home base), keep its current site selectable
+  // so it can still be edited without moving it.
+  const currentSite = editingId !== null
+    ? locations.find(
+        location => String(location.location_id) === formData.location_id
+      )
+    : null;
+
+  const currentSiteMissing =
+    currentSite &&
+    String(currentSite.location_id) !== formData.area_id &&
+    !formSites.some(site => site.location_id === currentSite.location_id);
 
 
   // ----------------------------------------
@@ -382,10 +581,24 @@ function Shelters() {
 
     const { name, value } = e.target;
 
-    setFormData(previous => ({
-      ...previous,
-      [name]: value
-    }));
+    setFormData(previous => {
+
+      const next = { ...previous, [name]: value };
+
+      // Disaster -> area -> site: changing a step resets the steps below.
+      if (name === "disaster_id") {
+        next.area_id = "";
+        next.location_id = "";
+      }
+
+      if (name === "area_id") {
+        // Default shelter site = the affected area itself.
+        next.location_id = value;
+      }
+
+      return next;
+
+    });
 
   };
 
@@ -394,20 +607,29 @@ function Shelters() {
   // OPEN ADD FORM
   // ----------------------------------------
 
-  const handleAdd = () => {
+  // presetAreaId (optional) comes from the "+ Add shelter" button of an
+  // area row. Otherwise the current disaster / area selection is used.
+  const handleAdd = (presetAreaId) => {
 
     setEditingId(null);
+
+    const areaId = typeof presetAreaId === "number"
+      ? String(presetAreaId)
+      : selectedAreaId !== "All"
+        ? selectedAreaId
+        : "";
 
     setFormData({
       ...emptyForm,
 
-      location_id:
-        selectedLocationId &&
-        selectedLocationId !== "All"
-          ? selectedLocationId
-          : locations.length
-            ? String(locations[0].location_id)
-            : ""
+      disaster_id:
+        selectedDisasterId && selectedDisasterId !== "all"
+          ? selectedDisasterId
+          : "",
+
+      area_id: areaId,
+
+      location_id: areaId
     });
 
     setError("");
@@ -415,6 +637,8 @@ function Shelters() {
     setNotice("");
 
     setShowForm(true);
+
+    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
 
   };
 
@@ -427,7 +651,27 @@ function Shelters() {
 
     setEditingId(shelter.shelter_id);
 
+    // Work out the disaster and area of this shelter.
+    const shelterArea = locations.find(
+      location => location.location_id === shelter.area_id
+    );
+
+    const areaDisasters = shelterArea?.disaster_ids || [];
+
+    const editDisasterId =
+      selectedDisasterId &&
+      selectedDisasterId !== "all" &&
+      areaDisasters.includes(Number(selectedDisasterId))
+        ? selectedDisasterId
+        : areaDisasters.length
+          ? String(areaDisasters[0])
+          : "";
+
     setFormData({
+
+      disaster_id: editDisasterId,
+
+      area_id: shelter.area_id ? String(shelter.area_id) : "",
 
       location_id: String(shelter.location_id),
 
@@ -491,9 +735,25 @@ function Shelters() {
     const occupiedCount = Number(formData.occupied_count);
 
 
+    if (!formData.disaster_id) {
+
+      setError("Please select the disaster this shelter supports.");
+
+      return;
+    }
+
+
+    if (!formData.area_id) {
+
+      setError("Please select the affected area.");
+
+      return;
+    }
+
+
     if (!formData.location_id) {
 
-      setError("Please select a location.");
+      setError("Please select the shelter site.");
 
       return;
     }
@@ -526,15 +786,25 @@ function Shelters() {
     }
 
 
+    // disaster_id and area_id only guide the selection; the shelter
+    // itself is saved against its site (location_id).
     const payload = {
-
-      ...formData,
 
       location_id: Number(formData.location_id),
 
+      shelter_name: formData.shelter_name,
+
+      address: formData.address,
+
       capacity,
 
-      occupied_count: occupiedCount
+      occupied_count: occupiedCount,
+
+      contact_person: formData.contact_person,
+
+      contact_phone: formData.contact_phone,
+
+      status: formData.status
 
     };
 
@@ -651,6 +921,8 @@ function Shelters() {
 
     location: shelter.location_name || "Unknown",
 
+    area: shelter.area_name,
+
     capacity: shelter.capacity,
 
     occupied: shelter.occupied_count,
@@ -686,7 +958,18 @@ function Shelters() {
       : [
           {
             key: "location",
-            label: "Location"
+            label: "Location",
+            render: row => (
+              <>
+                {row.location}
+
+                {row.area && row.area !== row.location && (
+                  <small className="shelter-area-note">
+                    {" "}in {row.area}
+                  </small>
+                )}
+              </>
+            )
           }
         ]
     ),
@@ -762,9 +1045,9 @@ function Shelters() {
 
       <PageHeader
         title="Shelter Management"
-        description="Monitor shelter capacity, occupancy and availability by location."
+        description="Choose a disaster, then an affected area, to monitor shelter capacity, occupancy and availability."
         action={
-          canManage && locationSelected && (
+          canManage && (
 
             <button
               type="button"
@@ -830,57 +1113,86 @@ function Shelters() {
       )}
 
 
-      {/* LOCATION SELECTOR FOR ADMIN / COORDINATOR / NGO */}
+      {/* DISASTER AND AREA SELECTOR FOR ADMIN / COORDINATOR / NGO */}
 
       {!isVolunteer && (
 
-        <SectionCard title="Select Monitoring Location">
+        <SectionCard title="Select Disaster and Affected Area">
 
           <div className="shelter-location-filter">
 
-            <label htmlFor="shelter-location-filter">
-              View shelter information for
+            <label htmlFor="shelter-disaster-filter">
+              1. Disaster
             </label>
 
             <select
-              id="shelter-location-filter"
-              value={selectedLocationId}
-              onChange={e => setSelectedLocationId(e.target.value)}
+              id="shelter-disaster-filter"
+              value={selectedDisasterId}
+              onChange={handleDisasterSelect}
             >
 
-              {isCoordinator ? (
+              <option value="">
+                Select a disaster
+              </option>
 
-                <option value="">
-                  Select the location you are monitoring
-                </option>
+              <option value="all">
+                All disasters (overview)
+              </option>
 
-              ) : (
-
-                <option value="All">
-                  All Locations
-                </option>
-
-              )}
-
-
-              {locations.map(location => (
+              {disasters.map(disaster => (
 
                 <option
-                  key={location.location_id}
-                  value={String(location.location_id)}
+                  key={disaster.disaster_id}
+                  value={String(disaster.disaster_id)}
                 >
-                  {location.location_name}, {location.district}, {location.state}
+                  {disasterLabel(disaster)}
                 </option>
 
               ))}
 
             </select>
 
-            {isCoordinator && (
+
+            {selectedDisasterId && (
+
+              <>
+
+                <label htmlFor="shelter-area-filter">
+                  2. Affected area
+                </label>
+
+                <select
+                  id="shelter-area-filter"
+                  value={selectedAreaId}
+                  onChange={e => setSelectedAreaId(e.target.value)}
+                >
+
+                  <option value="All">
+                    All affected areas of this disaster
+                  </option>
+
+                  {areaList.map(area => (
+
+                    <option
+                      key={area.location_id}
+                      value={String(area.location_id)}
+                    >
+                      {area.location_name}, {area.district}, {area.state}
+                    </option>
+
+                  ))}
+
+                </select>
+
+              </>
+
+            )}
+
+            {!selectedDisasterId && (
 
               <p className="shelter-filter-hint">
-                Choose the area you are currently monitoring.
-                All statistics below will be specific to that location.
+                Choose a disaster to see its affected areas and their shelters.
+                All statistics below follow your selection.
               </p>
 
             )}
@@ -928,17 +1240,17 @@ function Shelters() {
           )}
 
 
-          {/* COORDINATOR MUST CHOOSE A LOCATION */}
+          {/* NO DISASTER CHOSEN YET */}
 
-          {isCoordinator && !selectedLocationId && (
+          {!isVolunteer && !selectedDisasterId && (
 
             <div className="shelter-empty-location">
 
-              <h3>Select a location to monitor</h3>
+              <h3>Select a disaster</h3>
 
               <p>
-                Choose your assigned monitoring area from the dropdown
-                above to view its shelters, occupancy and available spaces.
+                Choose a disaster above to view its affected areas,
+                shelters, occupancy and available spaces.
               </p>
 
             </div>
@@ -955,15 +1267,19 @@ function Shelters() {
               <div className="shelter-current-location">
 
                 <span>
-                  {selectedLocationId === "All"
+                  {!isVolunteer && selectedAreaId === "All"
                     ? "Showing combined information"
                     : "Currently monitoring"}
                 </span>
 
                 <strong>
-                  {selectedLocationId === "All"
-                    ? "All Locations"
-                    : selectedLocation?.location_name || assignedLocation?.location_name}
+                  {isVolunteer
+                    ? assignedLocation?.location_name
+                    : selectedAreaId === "All"
+                      ? selectedDisaster
+                        ? `All areas of ${disasterLabel(selectedDisaster)}`
+                        : "All disasters"
+                      : selectedLocation?.location_name}
                 </strong>
 
                 {selectedLocation && (
@@ -987,7 +1303,7 @@ function Shelters() {
                 <StatCard
                   label="Total Shelters"
                   value={formatNumber(totalShelters)}
-                  note="In selected location"
+                  note={isVolunteer ? "In your location" : "In selected area"}
                 />
 
                 <StatCard
@@ -1011,25 +1327,44 @@ function Shelters() {
               </StatGrid>
 
 
-              {/* LOCATION-WISE BREAKDOWN */}
+              {/* CAPACITY BY AFFECTED AREA */}
 
-              {isAdmin && (
+              {!isVolunteer && (
 
-                <SectionCard title="Shelter Overview by Location">
+                <SectionCard title="Shelter Capacity by Affected Area">
+
+                  {areasNeedingShelters.length > 0 && (
+
+                    <div className="shelter-need-alert">
+
+                      <strong>
+                        {areasNeedingShelters.length} area
+                        {areasNeedingShelters.length === 1 ? "" : "s"} may
+                        need additional shelters:
+                      </strong>{" "}
+
+                      {areasNeedingShelters
+                        .map(row => row.name)
+                        .join(", ")}
+
+                    </div>
+
+                  )}
 
                   <p className="shelter-section-description">
-                    Compare shelter availability, capacity and occupancy
-                    across all registered locations. Select a location
-                    above to focus on one area.
+                    An area is flagged when it has no shelter, no open
+                    shelter with free space, or occupancy of
+                    {" "}{NEAR_FULL_PERCENT}% or more. Select
+                    {" "}"View shelters" to focus on one area.
                   </p>
 
                   <div className="shelter-overview-table">
 
                     <DataTable
-                      columns={overviewColumns}
-                      data={overviewRows}
-                      rowKey="locationId"
-                      emptyMessage="No registered locations found."
+                      columns={areaColumns}
+                      data={areaRows}
+                      rowKey="areaId"
+                      emptyMessage="No affected areas are linked to this disaster yet. Link them in Location Management."
                     />
 
                   </div>
@@ -1076,6 +1411,19 @@ function Shelters() {
 
                   </select>
 
+
+                  {canManage && (
+
+                    <button
+                      type="button"
+                      className="module-primary-button"
+                      onClick={() => handleAdd()}
+                    >
+                      + Add Shelter
+                    </button>
+
+                  )}
+
                 </SearchFilters>
 
 
@@ -1083,7 +1431,7 @@ function Shelters() {
                   columns={columns}
                   data={tableData}
                   rowKey="shelterId"
-                  emptyMessage="No shelters found for this location."
+                  emptyMessage="No shelters found for this selection."
                 />
 
               </SectionCard>
@@ -1141,29 +1489,111 @@ function Shelters() {
 
 
               <label>
-                Location *
+                Disaster *
 
                 <select
-                  name="location_id"
-                  value={formData.location_id}
+                  name="disaster_id"
+                  value={formData.disaster_id}
                   onChange={handleChange}
                   required
                 >
 
                   <option value="">
-                    Select Location
+                    Select Disaster
                   </option>
 
-                  {locations.map(location => (
+                  {disasters.map(disaster => (
 
                     <option
-                      key={location.location_id}
-                      value={location.location_id}
+                      key={disaster.disaster_id}
+                      value={disaster.disaster_id}
                     >
-                      {location.location_name}, {location.district}, {location.state}
+                      {disasterLabel(disaster)}
                     </option>
 
                   ))}
+
+                </select>
+
+              </label>
+
+
+              <label>
+                Affected Area *
+
+                <select
+                  name="area_id"
+                  value={formData.area_id}
+                  onChange={handleChange}
+                  disabled={!formData.disaster_id}
+                  required
+                >
+
+                  <option value="">
+                    {formData.disaster_id
+                      ? "Select Affected Area"
+                      : "Select a disaster first"}
+                  </option>
+
+                  {formDisasterAreas.map(area => (
+
+                    <option
+                      key={area.location_id}
+                      value={area.location_id}
+                    >
+                      {area.location_name}, {area.district}
+                    </option>
+
+                  ))}
+
+                </select>
+
+              </label>
+
+
+              <label className="shelter-full-width">
+                Shelter Site *
+
+                <select
+                  name="location_id"
+                  value={formData.location_id}
+                  onChange={handleChange}
+                  disabled={!formData.area_id}
+                  required
+                >
+
+                  <option value="">
+                    {formData.area_id
+                      ? "Select Shelter Site"
+                      : "Select an affected area first"}
+                  </option>
+
+                  {formData.area_id && (
+
+                    <option value={formData.area_id}>
+                      The affected area itself
+                    </option>
+
+                  )}
+
+                  {formSites.map(site => (
+
+                    <option
+                      key={site.location_id}
+                      value={site.location_id}
+                    >
+                      {site.location_name} ({site.location_type})
+                    </option>
+
+                  ))}
+
+                  {currentSiteMissing && (
+
+                    <option value={currentSite.location_id}>
+                      {currentSite.location_name} (current location)
+                    </option>
+
+                  )}
 
                 </select>
 

@@ -11,6 +11,7 @@ import Home from "./pages/Home/Home";
 import Dashboard from "./pages/Dashboard/Dashboard";
 import Locations from "./pages/Locations/Locations";
 import Disasters from "./pages/Disasters/Disasters";
+import ImpactStatistics from "./pages/ImpactStatistics/ImpactStatistics";
 import Shelters from "./pages/Shelters/Shelters";
 import Resources from "./pages/Resources/Resources";
 import Allocations from "./pages/Allocations/Allocations";
@@ -25,13 +26,19 @@ import Donate from "./pages/Donate/Donate";
 import "./styles/Modules.css";
 import "./App.css";
 
-function Protected({ children }) {
-  const { loading, isAuthenticated } = useAuth();
+// Blocks a page unless the user is signed in (and, optionally, has one of the
+// listed roles). The backend enforces the same rules - this only decides what
+// the interface shows.
+function Protected({ children, roles }) {
+  const { loading, isAuthenticated, user } = useAuth();
   const location = useLocation();
 
   if (loading) return <div className="auth-loading">Loading ReliefSync...</div>;
   if (!isAuthenticated) {
     return <Navigate to="/login" replace state={{ from: location }} />;
+  }
+  if (roles && !roles.includes(String(user?.role || "").toLowerCase())) {
+    return <Navigate to="/dashboard" replace />;
   }
   return children;
 }
@@ -45,17 +52,16 @@ function AppLayout() {
 
   if (loading) return <div className="auth-loading">Loading ReliefSync...</div>;
 
-  // An authenticated user opening the sign-in route should return to the
-  // shared public homepage, where the management sidebar remains visible.
+  // A signed-in user opening the sign-in route goes to the dashboard.
   if (isAuthenticated && path === "/login") {
-    return <Navigate to="/" replace />;
+    return <Navigate to="/dashboard" replace />;
   }
 
   // The public homepage is shared by visitors and signed-in users.
   // Signed-in users keep their management sidebar while viewing it.
   const showSidebar = isAuthenticated && (path === "/" || !isPublicPath);
   const isStandalonePublicPage = isPublicPath && !showSidebar;
-  const protectedPage = (element) => <Protected>{element}</Protected>;
+  const protectedPage = (element, roles) => <Protected roles={roles}>{element}</Protected>;
 
   return (
     <div className={showSidebar ? "authenticated-shell" : isStandalonePublicPage ? "public-shell" : "app-layout"}>
@@ -69,14 +75,15 @@ function AppLayout() {
           <Route path="/dashboard" element={protectedPage(<Dashboard />)} />
           <Route path="/locations" element={protectedPage(<Locations />)} />
           <Route path="/disasters" element={protectedPage(<Disasters />)} />
+          <Route path="/impact" element={protectedPage(<ImpactStatistics />, ["admin", "coordinator", "ngo"])} />
           <Route path="/shelters" element={protectedPage(<Shelters />)} />
           <Route path="/resources" element={protectedPage(<Resources />)} />
-          <Route path="/allocations" element={protectedPage(<Allocations />)} />
+          <Route path="/allocations" element={protectedPage(<Allocations />, ["admin", "coordinator", "ngo"])} />
           <Route path="/volunteers" element={protectedPage(<Volunteers />)} />
-          <Route path="/donations" element={protectedPage(<Donations />)} />
+          <Route path="/donations" element={protectedPage(<Donations />, ["admin", "coordinator", "ngo"])} />
           <Route path="/analytics" element={protectedPage(<Analytics />)} />
           <Route path="/profile" element={protectedPage(<Profile />)} />
-          <Route path="/users" element={protectedPage(<UserManagement />)} />
+          <Route path="/users" element={protectedPage(<UserManagement />, ["admin"])} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

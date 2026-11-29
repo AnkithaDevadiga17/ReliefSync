@@ -4,6 +4,8 @@ import pymysql
 from flask import Blueprint, jsonify, request, session
 
 from config.db import get_db_connection
+import scope
+from location_types import category_of
 
 
 shelter_bp = Blueprint("shelters", __name__)
@@ -143,6 +145,53 @@ def location_exists(cursor, location_id):
 
 
 # --------------------------------------------------
+# CHECK THAT THE LOCATION CAN HOST A SHELTER
+# --------------------------------------------------
+# A shelter is placed either at an affected geographical area itself or at
+# an operational site of type "Relief Camp Site" or "Shelter". Volunteer
+# home bases and distribution points are not shelters.
+# Returns an error response or None.
+
+SHELTER_SITE_TYPES = {"relief camp site", "shelter"}
+
+
+def check_shelter_site(cursor, location_id):
+
+    cursor.execute("""
+        SELECT location_type
+        FROM locations
+        WHERE location_id = %s
+    """, (location_id,))
+
+    location = cursor.fetchone()
+
+    if not location:
+
+        return jsonify({
+            "success": False,
+            "message": "Selected location does not exist."
+        }), 404
+
+    location_type = str(location["location_type"] or "").strip().lower()
+
+    if (
+        category_of(location_type) == "operational"
+        and location_type not in SHELTER_SITE_TYPES
+    ):
+
+        return jsonify({
+            "success": False,
+            "message": (
+                "A shelter can be placed at an affected area, a relief "
+                "camp site or a shelter site, not at a volunteer home "
+                "base or distribution point."
+            )
+        }), 400
+
+    return None
+
+
+# --------------------------------------------------
 # FIND LOGGED-IN VOLUNTEER'S LOCATION
 # --------------------------------------------------
 
@@ -239,6 +288,11 @@ def get_shelters():
                         s.shelter_id,
                         s.location_id,
                         l.location_name,
+                        l.location_type,
+                        COALESCE(
+                            l.parent_location_id, l.location_id
+                        ) AS area_id,
+                        a.location_name AS area_name,
                         l.district,
                         l.state,
                         s.shelter_name,
@@ -256,6 +310,11 @@ def get_shelters():
 
                     INNER JOIN locations AS l
                         ON s.location_id = l.location_id
+
+                    LEFT JOIN locations AS a
+                        ON a.location_id = COALESCE(
+                            l.parent_location_id, l.location_id
+                        )
                 """
 
                 if role == "volunteer":
@@ -369,6 +428,9 @@ def get_shelters():
 
                 location_summary = cursor.fetchall()
 
+        shelters = scope.restrict(shelters, "location_id")
+        location_summary = scope.restrict(location_summary, "location_id")
+
         return jsonify({
             "success": True,
             "count": len(shelters),
@@ -448,12 +510,10 @@ def add_shelter():
 
         with connection.cursor() as cursor:
 
-            if not location_exists(cursor, values["location_id"]):
+            site_error = check_shelter_site(cursor, values["location_id"])
 
-                return jsonify({
-                    "success": False,
-                    "message": "Selected location does not exist."
-                }), 404
+            if site_error:
+                return site_error
 
             cursor.execute("""
                 INSERT INTO shelters (
@@ -586,6 +646,17 @@ def update_shelter(shelter_id):
                     "success": False,
                     "message": "Selected location does not exist."
                 }), 404
+
+            # Older shelters keep working; the site rule applies when the
+            # shelter is moved to a different location.
+            if values["location_id"] != existing["location_id"]:
+
+                site_error = check_shelter_site(
+                    cursor, values["location_id"]
+                )
+
+                if site_error:
+                    return site_error
 
             cursor.execute("""
                 UPDATE shelters

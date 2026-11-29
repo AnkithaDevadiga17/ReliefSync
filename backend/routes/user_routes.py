@@ -235,3 +235,184 @@ def update_user_status(user_id):
         if connection:
             connection.close()
 
+
+# -----------------------------------
+# ASSIGNED SCOPE (Module 10)
+# Admin only. Applies to coordinator and NGO users.
+# -----------------------------------
+SCOPED_ROLES = {"coordinator", "ngo"}
+
+
+def _scoped_user(cursor, user_id):
+    cursor.execute(
+        "SELECT user_id, full_name, role FROM users WHERE user_id = %s",
+        (user_id,)
+    )
+    user = cursor.fetchone()
+    if not user or str(user["role"]).lower() not in SCOPED_ROLES:
+        return None
+    return user
+
+
+@user_bp.route("/users/<int:user_id>/scope", methods=["GET"])
+def get_user_scope(user_id):
+
+    if not is_admin():
+        return jsonify({"success": False, "message": "Admin access required."}), 403
+
+    connection = None
+
+    try:
+        connection = get_db_connection()
+
+        with connection.cursor() as cursor:
+
+            if not _scoped_user(cursor, user_id):
+                return jsonify({
+                    "success": False,
+                    "message": "Only coordinator and NGO users have an assigned scope."
+                }), 404
+
+            cursor.execute("""
+                SELECT d.disaster_id, d.disaster_type, d.status
+                FROM disasters AS d
+                ORDER BY d.disaster_id DESC
+            """)
+            disasters = cursor.fetchall()
+
+            cursor.execute(
+                "SELECT disaster_id FROM user_disaster_scope WHERE user_id = %s",
+                (user_id,)
+            )
+            assigned = {row["disaster_id"] for row in cursor.fetchall()}
+
+            cursor.execute(
+                "SELECT disaster_id, location_id FROM user_area_scope WHERE user_id = %s",
+                (user_id,)
+            )
+            narrowed = {}
+            for row in cursor.fetchall():
+                narrowed.setdefault(row["disaster_id"], []).append(row["location_id"])
+
+            cursor.execute("""
+                SELECT da.disaster_id, l.location_id, l.location_name
+                FROM disaster_areas AS da
+                INNER JOIN locations AS l ON l.location_id = da.location_id
+                ORDER BY l.location_name
+            """)
+            areas = {}
+            for row in cursor.fetchall():
+                areas.setdefault(row["disaster_id"], []).append({
+                    "location_id": row["location_id"],
+                    "location_name": row["location_name"]
+                })
+
+        for disaster in disasters:
+            disaster["assigned"] = disaster["disaster_id"] in assigned
+            disaster["areas"] = areas.get(disaster["disaster_id"], [])
+            disaster["area_ids"] = narrowed.get(disaster["disaster_id"], [])
+
+        return jsonify({"success": True, "data": disasters}), 200
+
+    except Exception:
+        import logging
+        logging.exception("Could not load user scope")
+        return jsonify({"success": False, "message": "Unable to load assigned scope."}), 500
+
+    finally:
+        if connection:
+            connection.close()
+
+
+@user_bp.route("/users/<int:user_id>/scope", methods=["PUT"])
+def set_user_scope(user_id):
+    """
+    Body: {"disasters": [{"disaster_id": 5, "area_ids": [31]}, ...]}
+    An empty/missing area_ids list means every area of that disaster.
+    The submitted list REPLACES the user's current scope.
+    """
+
+    if not is_admin():
+        return jsonify({"success": False, "message": "Admin access required."}), 403
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict) or not isinstance(data.get("disasters"), list):
+        return jsonify({"success": False, "message": "Invalid request data."}), 400
+
+    wanted = {}
+
+    for item in data["disasters"]:
+        if not isinstance(item, dict):
+            return jsonify({"success": False, "message": "Invalid request data."}), 400
+        try:
+            disaster_id = int(item.get("disaster_id"))
+            area_ids = sorted({int(x) for x in (item.get("area_ids") or [])})
+        except (ValueError, TypeError):
+            return jsonify({"success": False, "message": "Invalid disaster or area."}), 400
+        if disaster_id <= 0 or any(x <= 0 for x in area_ids):
+            return jsonify({"success": False, "message": "Invalid disaster or area."}), 400
+        wanted[disaster_id] = area_ids
+
+    connection = None
+
+    try:
+        connection = get_db_connection()
+
+        with connection.cursor() as cursor:
+
+            if not _scoped_user(cursor, user_id):
+                return jsonify({
+                    "success": False,
+                    "message": "Only coordinator and NGO users have an assigned scope."
+                }), 404
+
+            for disaster_id, area_ids in wanted.items():
+
+                cursor.execute(
+                    "SELECT disaster_id FROM disasters WHERE disaster_id = %s",
+                    (disaster_id,)
+                )
+                if not cursor.fetchone():
+                    return jsonify({"success": False, "message": "A selected disaster does not exist."}), 400
+
+                for location_id in area_ids:
+                    cursor.execute(
+                        "SELECT 1 FROM disaster_areas WHERE disaster_id = %s AND location_id = %s",
+                        (disaster_id, location_id)
+                    )
+                    if not cursor.fetchone():
+                        return jsonify({
+                            "success": False,
+                            "message": "A selected area is not an affected area of that disaster."
+                        }), 400
+
+            cursor.execute("DELETE FROM user_area_scope WHERE user_id = %s", (user_id,))
+            cursor.execute("DELETE FROM user_disaster_scope WHERE user_id = %s", (user_id,))
+
+            for disaster_id, area_ids in wanted.items():
+                cursor.execute(
+                    "INSERT INTO user_disaster_scope (user_id, disaster_id, assigned_by) VALUES (%s, %s, %s)",
+                    (user_id, disaster_id, session.get("user_id"))
+                )
+                for location_id in area_ids:
+                    cursor.execute(
+                        "INSERT INTO user_area_scope (user_id, disaster_id, location_id) VALUES (%s, %s, %s)",
+                        (user_id, disaster_id, location_id)
+                    )
+
+        connection.commit()
+
+        return jsonify({"success": True, "message": "Assigned scope saved."}), 200
+
+    except Exception:
+        if connection:
+            connection.rollback()
+        import logging
+        logging.exception("Could not save user scope")
+        return jsonify({"success": False, "message": "Unable to save assigned scope."}), 500
+
+    finally:
+        if connection:
+            connection.close()
+

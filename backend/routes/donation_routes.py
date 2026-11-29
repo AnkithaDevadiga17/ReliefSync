@@ -7,9 +7,16 @@ from flask import Blueprint, jsonify, request, session
 from config.db import get_db_connection
 
 
+import scope
 donation_bp = Blueprint("donations", __name__)
 
 MANAGER_ROLES = {"admin", "coordinator"}
+
+# NGO users may view and record donations, but only their own entries.
+RECORD_ROLES = {"admin", "coordinator", "ngo"}
+
+PAYMENT_METHODS = {"cash", "upi", "bank_transfer", "cheque", "other"}
+METHODS_NEEDING_REFERENCE = {"upi", "bank_transfer", "cheque"}
 
 def manager_access_error():
     if not session.get("user_id"):
@@ -18,6 +25,41 @@ def manager_access_error():
         return jsonify({"success": False, "message": "You do not have permission to manage donations."}), 403
     return None
 
+
+def record_access_error():
+    """Admin, coordinator and NGO (NGO sees only its own records)."""
+    if not session.get("user_id"):
+        return jsonify({"success": False, "message": "Please log in first."}), 401
+    if str(session.get("role", "")).strip().lower() not in RECORD_ROLES:
+        return jsonify({"success": False, "message": "You do not have permission to view donations."}), 403
+    return None
+
+
+def is_ngo():
+    return str(session.get("role", "")).strip().lower() == "ngo"
+
+
+def reference_in_use(cursor, reference, exclude_id=None):
+    """The same UPI/bank reference must not be accepted twice."""
+    if not reference:
+        return False
+    query = "SELECT donation_id FROM donations WHERE LOWER(transaction_reference) = LOWER(%s)"
+    params = [reference]
+    if exclude_id is not None:
+        query += " AND donation_id <> %s"
+        params.append(exclude_id)
+    cursor.execute(query + " LIMIT 1", tuple(params))
+    return cursor.fetchone() is not None
+
+
+def is_affected_area(cursor, location_id):
+    """A donation location must be an affected area (not an operational site)."""
+    cursor.execute(
+        "SELECT parent_location_id FROM locations WHERE location_id = %s",
+        (location_id,)
+    )
+    row = cursor.fetchone()
+    return row is not None and row["parent_location_id"] is None
 
 
 # -----------------------------------
@@ -66,10 +108,11 @@ def get_donation_locations():
             cursor.execute("""
                 SELECT location_id, location_name, district, state
                 FROM locations
+                WHERE parent_location_id IS NULL
                 ORDER BY location_name
             """)
 
-            locations = cursor.fetchall()
+            locations = scope.restrict(cursor.fetchall(), "location_id")
 
         return jsonify({
             "success": True,
@@ -97,7 +140,7 @@ def get_donation_locations():
 @donation_bp.route("/donations", methods=["GET"])
 def get_donations():
 
-    access_error = manager_access_error()
+    access_error = record_access_error()
     if access_error:
         return access_error
 
@@ -126,6 +169,8 @@ def get_donations():
                     d.quantity,
                     d.unit,
                     d.donation_status,
+                    d.verified_by,
+                    vu.full_name AS verified_by_name,
                     d.received_at,
                     d.notes,
 
@@ -150,10 +195,20 @@ def get_donations():
                 LEFT JOIN locations AS l
                     ON d.location_id = l.location_id
 
+                LEFT JOIN users AS vu
+                    ON d.verified_by = vu.user_id
+
+                WHERE (%s = 0 OR d.recorded_by = %s)
+
                 ORDER BY d.received_at DESC
-            """)
+            """, (
+                1 if is_ngo() else 0,
+                session.get("user_id")
+            ))
 
             donations = cursor.fetchall()
+
+        donations = scope.restrict(donations, "location_id")
 
         return jsonify({
             "success": True,
@@ -182,7 +237,7 @@ def get_donations():
 @donation_bp.route("/donations", methods=["POST"])
 def add_donation():
 
-    access_error = manager_access_error()
+    access_error = record_access_error()
     if access_error:
         return access_error
 
@@ -216,6 +271,44 @@ def add_donation():
         donor_name = data.get("donor_name")
         donor_contact = data.get("donor_contact")
         notes = data.get("notes")
+
+        payment_method = str(data.get("payment_method") or "cash").strip().lower()
+
+        if payment_method not in PAYMENT_METHODS:
+            return jsonify({
+                "success": False,
+                "message": "Choose a valid payment method."
+            }), 400
+
+        reference = data.get("transaction_reference")
+
+        if reference is not None and not isinstance(reference, str):
+            return jsonify({
+                "success": False,
+                "message": "Transaction reference must be text."
+            }), 400
+
+        reference = (reference or "").strip() or None
+
+        if reference and len(reference) > 120:
+            return jsonify({
+                "success": False,
+                "message": "Transaction reference is too long."
+            }), 400
+
+        if (
+            donation_type == "cash"
+            and payment_method in METHODS_NEEDING_REFERENCE
+            and not reference
+        ):
+            return jsonify({
+                "success": False,
+                "message": "Enter the transaction/reference number for this payment method."
+            }), 400
+
+        if donation_type == "items":
+            payment_method = "in_kind"
+            reference = None
 
         for value, field, limit in [
             (donor_name, "Donor name", 120),
@@ -293,6 +386,18 @@ def add_donation():
                     "message": "Selected location does not exist."
                 }), 400
 
+            if location_id is not None and not is_affected_area(cursor, location_id):
+                return jsonify({
+                    "success": False,
+                    "message": "Choose an affected area, not an operational site."
+                }), 400
+
+            if reference_in_use(cursor, reference):
+                return jsonify({
+                    "success": False,
+                    "message": "This transaction reference has already been recorded."
+                }), 409
+
             cursor.execute("""
                 INSERT INTO donations (
                     location_id,
@@ -304,9 +409,14 @@ def add_donation():
                     quantity,
                     unit,
                     donation_status,
-                    notes
+                    notes,
+                    payment_method,
+                    transaction_reference,
+                    donation_source,
+                    recorded_by
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s,
+                        %s, %s, 'offline', %s)
             """, (
                 location_id,
                 donor_name.strip() if donor_name else None,
@@ -316,7 +426,10 @@ def add_donation():
                 item_description.strip() if item_description else None,
                 quantity,
                 unit.strip() if unit else None,
-                notes
+                notes,
+                payment_method,
+                reference,
+                session.get("user_id")
             ))
 
             new_id = cursor.lastrowid
@@ -618,9 +731,10 @@ def update_donation_status(donation_id):
 
             cursor.execute("""
                 UPDATE donations
-                SET donation_status = %s
+                SET donation_status = %s,
+                    verified_by = %s
                 WHERE donation_id = %s
-            """, (new_status, donation_id))
+            """, (new_status, session.get("user_id"), donation_id))
 
         connection.commit()
 
@@ -729,7 +843,7 @@ def delete_donation(donation_id):
 )
 def get_donation_distributions():
 
-    access_error = manager_access_error()
+    access_error = record_access_error()
     if access_error:
         return access_error
 
@@ -762,10 +876,16 @@ def get_donation_distributions():
                     ON dd.disaster_id = ds.disaster_id
                 JOIN locations AS l
                     ON dd.location_id = l.location_id
+                WHERE (%s = 0 OR d.recorded_by = %s)
                 ORDER BY dd.distributed_at DESC
-            """)
+            """, (
+                1 if is_ngo() else 0,
+                session.get("user_id")
+            ))
 
             distributions = cursor.fetchall()
+
+        distributions = scope.restrict(distributions, "location_id")
 
         return jsonify({
             "success": True,
@@ -891,6 +1011,26 @@ def add_donation_distribution():
                     return jsonify({
                         "success": False,
                         "message": "Selected disaster does not exist."
+                    }), 400
+
+                # Module 3 rule: the destination (or its parent area) must
+                # be an affected area of the chosen disaster.
+                cursor.execute("""
+                    SELECT 1
+                    FROM locations AS l
+                    WHERE l.location_id = %s
+                      AND COALESCE(l.parent_location_id, l.location_id) IN (
+                            SELECT da.location_id
+                            FROM disaster_areas AS da
+                            WHERE da.disaster_id = %s
+                          )
+                    LIMIT 1
+                """, (location_id, disaster_id))
+
+                if not cursor.fetchone():
+                    return jsonify({
+                        "success": False,
+                        "message": "The distribution location is not an affected area of the selected disaster."
                     }), 400
 
             amount_allocated = Decimal("0.00")

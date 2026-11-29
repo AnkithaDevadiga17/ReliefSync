@@ -4,6 +4,8 @@ from decimal import Decimal, InvalidOperation
 from flask import Blueprint, jsonify, request, session
 
 from config.db import get_db_connection
+import scope
+from location_types import category_of
 
 
 allocation_bp = Blueprint("allocations", __name__)
@@ -16,6 +18,13 @@ ALLOCATION_STATUSES = {
     "dispatched",
     "delivered",
     "cancelled"
+}
+
+# Operational sites that can receive supplies.
+DESTINATION_TYPES = {
+    "relief camp site",
+    "shelter",
+    "distribution point"
 }
 
 ALLOWED_TRANSITIONS = {
@@ -53,6 +62,106 @@ def check_allocation_access():
 
 
 # --------------------------------------------------
+# HELPERS: DISASTER AREAS AND DESTINATION
+# --------------------------------------------------
+
+def get_disaster_area_ids(cursor, disaster_id):
+
+    cursor.execute("""
+        SELECT location_id
+        FROM disaster_areas
+        WHERE disaster_id = %s
+    """, (disaster_id,))
+
+    return {row["location_id"] for row in cursor.fetchall()}
+
+
+# The destination must be a shelter, relief camp or distribution point
+# inside an affected area of the same disaster. A shelter that sits at the
+# affected area itself is chosen through its shelter record.
+# Returns an error response or None.
+
+def check_destination(cursor, destination_id, shelter_id, area_ids):
+
+    cursor.execute("""
+        SELECT location_id, location_type, parent_location_id
+        FROM locations
+        WHERE location_id = %s
+    """, (destination_id,))
+
+    destination = cursor.fetchone()
+
+    if not destination:
+        return jsonify({
+            "success": False,
+            "message": "Selected destination does not exist."
+        }), 404
+
+    location_type = str(
+        destination["location_type"] or ""
+    ).strip().lower()
+
+    if category_of(location_type) == "operational":
+
+        if location_type not in DESTINATION_TYPES:
+            return jsonify({
+                "success": False,
+                "message": (
+                    "The destination must be a shelter, relief camp or "
+                    "distribution point."
+                )
+            }), 400
+
+        destination_area = destination["parent_location_id"]
+
+    else:
+
+        destination_area = destination["location_id"]
+
+        if shelter_id is None:
+            return jsonify({
+                "success": False,
+                "message": (
+                    "Select a shelter, relief camp or distribution "
+                    "point, not the whole affected area."
+                )
+            }), 400
+
+    if destination_area not in area_ids:
+        return jsonify({
+            "success": False,
+            "message": (
+                "The destination does not belong to an affected area "
+                "of the selected disaster."
+            )
+        }), 400
+
+    if shelter_id is not None:
+
+        cursor.execute("""
+            SELECT location_id
+            FROM shelters
+            WHERE shelter_id = %s
+        """, (shelter_id,))
+
+        shelter = cursor.fetchone()
+
+        if not shelter:
+            return jsonify({
+                "success": False,
+                "message": "Selected shelter does not exist."
+            }), 404
+
+        if shelter["location_id"] != destination_id:
+            return jsonify({
+                "success": False,
+                "message": "The shelter is not at the selected destination."
+            }), 400
+
+    return None
+
+
+# --------------------------------------------------
 # GET ALL ALLOCATIONS
 # --------------------------------------------------
 
@@ -70,32 +179,42 @@ def get_allocations():
         session.get("role", "")
     ).strip().lower()
 
-    location_param = request.args.get("location_id")
+    # Optional filters:
+    #   ?disaster_id=4 -> allocations of that disaster
+    #   ?area_id=21    -> allocations that supply that affected area
+    #   ?location_id=  -> older filter (disaster's own location), kept
+    parsed = {}
 
-    selected_location_id = None
+    for argument in ("location_id", "disaster_id", "area_id"):
 
-    if location_param:
+        value = request.args.get(argument)
+
+        if not value:
+            continue
 
         try:
-            selected_location_id = int(location_param)
+            parsed[argument] = int(value)
 
-            if selected_location_id <= 0:
+            if parsed[argument] <= 0:
                 raise ValueError
 
         except (ValueError, TypeError):
             return jsonify({
                 "success": False,
-                "message": "Invalid location selection."
+                "message": "Invalid selection."
             }), 400
 
-    # Coordinators must select the area they are monitoring.
-    if role == "coordinator" and selected_location_id is None:
+    selected_location_id = parsed.get("location_id")
+
+    # Coordinators must choose what they are monitoring.
+    if role == "coordinator" and not parsed:
 
         return jsonify({
             "success": True,
             "count": 0,
             "data": [],
-            "requires_location_selection": True
+            "requires_location_selection": True,
+            "requires_disaster_selection": True
         }), 200
 
     try:
@@ -117,6 +236,19 @@ def get_allocations():
                     rl.location_name AS resource_location_name,
 
                     a.disaster_id,
+
+                    a.destination_location_id,
+                    dst.location_name AS destination_name,
+                    dst.location_type AS destination_type,
+                    a.destination_shelter_id,
+                    sh.shelter_name AS destination_shelter_name,
+
+                    COALESCE(
+                        dst.parent_location_id, dst.location_id,
+                        rl.parent_location_id, rl.location_id
+                    ) AS area_id,
+                    ar.location_name AS area_name,
+
                     d.disaster_type,
                     d.severity,
                     d.status AS disaster_status,
@@ -152,21 +284,58 @@ def get_allocations():
 
                 LEFT JOIN users AS u
                     ON a.allocated_by = u.user_id
+
+                LEFT JOIN locations AS dst
+                    ON a.destination_location_id = dst.location_id
+
+                LEFT JOIN shelters AS sh
+                    ON a.destination_shelter_id = sh.shelter_id
+
+                LEFT JOIN locations AS ar
+                    ON ar.location_id = COALESCE(
+                        dst.parent_location_id, dst.location_id,
+                        rl.parent_location_id, rl.location_id
+                    )
             """
 
             parameters = []
 
+            conditions = []
+
             if selected_location_id is not None:
 
-                query += " WHERE d.location_id = %s"
+                conditions.append("d.location_id = %s")
 
                 parameters.append(selected_location_id)
+
+            if "disaster_id" in parsed:
+
+                conditions.append("a.disaster_id = %s")
+
+                parameters.append(parsed["disaster_id"])
+
+            if "area_id" in parsed:
+
+                conditions.append("""
+                    COALESCE(
+                        dst.parent_location_id, dst.location_id,
+                        rl.parent_location_id, rl.location_id
+                    ) = %s
+                """)
+
+                parameters.append(parsed["area_id"])
+
+            if conditions:
+
+                query += " WHERE " + " AND ".join(conditions)
 
             query += " ORDER BY a.allocated_at DESC"
 
             cursor.execute(query, tuple(parameters))
 
             allocations = cursor.fetchall()
+
+        allocations = scope.restrict(allocations, "disaster_id")
 
         return jsonify({
             "success": True,
@@ -264,6 +433,35 @@ def add_allocation():
             "message": "Enter valid IDs and a positive allocation quantity."
         }), 400
 
+    # Where the supplies are going (required for new requests).
+    try:
+
+        destination_id = int(data.get("destination_location_id"))
+
+        if destination_id <= 0:
+            raise ValueError
+
+        shelter_value = data.get("destination_shelter_id")
+
+        shelter_id = (
+            None
+            if shelter_value in (None, "")
+            else int(shelter_value)
+        )
+
+        if shelter_id is not None and shelter_id <= 0:
+            raise ValueError
+
+    except (ValueError, TypeError):
+
+        return jsonify({
+            "success": False,
+            "message": (
+                "Select where the supplies are going: a shelter, "
+                "relief camp or distribution point."
+            )
+        }), 400
+
     notes = data.get("notes")
 
     if notes is not None and not isinstance(notes, str):
@@ -321,17 +519,40 @@ def add_allocation():
                 }), 404
 
 
-            # A resource must belong to the disaster's location.
-            if int(resource["location_id"]) != int(disaster["location_id"]):
+            # The stock must be held in an affected area of the disaster.
+            area_ids = get_disaster_area_ids(cursor, disaster_id)
+
+            cursor.execute("""
+                SELECT location_id, parent_location_id
+                FROM locations
+                WHERE location_id = %s
+            """, (resource["location_id"],))
+
+            stock_location = cursor.fetchone()
+
+            stock_area = (
+                stock_location["parent_location_id"]
+                or stock_location["location_id"]
+            )
+
+            if stock_area not in area_ids:
 
                 return jsonify({
                     "success": False,
                     "message": (
-                        "The selected resource and disaster belong to "
-                        "different locations. Choose a resource from "
-                        "the disaster's affected location."
+                        "The selected resource is not stored in an "
+                        "affected area of this disaster. Choose a "
+                        "resource from one of the disaster's areas."
                     )
                 }), 400
+
+
+            destination_error = check_destination(
+                cursor, destination_id, shelter_id, area_ids
+            )
+
+            if destination_error:
+                return destination_error
 
 
             available_stock = Decimal(
@@ -374,16 +595,20 @@ def add_allocation():
                 INSERT INTO resource_allocations (
                     resource_id,
                     disaster_id,
+                    destination_location_id,
+                    destination_shelter_id,
                     quantity_allocated,
                     allocation_status,
                     allocated_by,
                     notes
                 )
 
-                VALUES (%s, %s, %s, 'pending', %s, %s)
+                VALUES (%s, %s, %s, %s, %s, 'pending', %s, %s)
             """, (
                 resource_id,
                 disaster_id,
+                destination_id,
+                shelter_id,
                 quantity,
                 session.get("user_id"),
                 notes

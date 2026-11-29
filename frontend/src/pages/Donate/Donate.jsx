@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { apiFetch, apiRequest } from "../../services/api";
+import { apiFetch, apiRequest, API_BASE_URL } from "../../services/api";
 import "./Donate.css";
 
+// Your own payment QR image: put it at frontend/public/gpay-qr.png
+// (optional) VITE_UPI_ID shows your UPI ID under the QR.
+const QR_IMAGE = "/gpay-qr.png";
 const UPI_ID = import.meta.env.VITE_UPI_ID || "";
-const UPI_NAME = import.meta.env.VITE_UPI_NAME || "ReliefSync";
 
 export default function Donate() {
   const [params] = useSearchParams();
@@ -18,6 +20,7 @@ export default function Donate() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [qrReady, setQrReady] = useState(true);
 
   useEffect(() => {
     apiRequest("/public/locations").then((r) => setLocations(r.data || [])).catch(() => setLocations([]));
@@ -47,8 +50,8 @@ export default function Donate() {
   async function submit(e) {
     e.preventDefault();
     setError(""); setMessage("");
-    if (!UPI_ID) {
-      setError("UPI QR is not configured yet. The project administrator must add VITE_UPI_ID to frontend/.env.");
+    if (!qrReady) {
+      setError("The payment QR is not set up yet. Please try again later.");
       return;
     }
     if (!proof) {
@@ -63,7 +66,7 @@ export default function Donate() {
       });
       const data = new FormData();
       data.append("proof", proof);
-      const upload = await apiFetch(`http://localhost:5000/api/public/donations/${result.donation_id}/proof`, { method: "POST", body: data });
+      const upload = await apiFetch(`${API_BASE_URL}/public/donations/${result.donation_id}/proof`, { method: "POST", body: data });
       const uploadResult = await upload.json();
       if (!upload.ok) throw new Error(uploadResult.message || "Donation saved but proof upload failed.");
       setMessage(`Thank you! Donation #${result.donation_id} has been submitted and is pending verification.`);
@@ -76,9 +79,6 @@ export default function Donate() {
       setBusy(false);
     }
   }
-
-  const upiLink = `upi://pay?pa=${encodeURIComponent(UPI_ID)}&pn=${encodeURIComponent(UPI_NAME)}&cu=INR`;
-  const qrUrl = UPI_ID ? `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(upiLink)}` : "";
 
   return <div className="donate-page">
     <nav className="donate-nav"><Link to="/" className="public-brand">Relief<span>Sync</span></Link><Link to="/">← Back to homepage</Link></nav>
@@ -95,19 +95,19 @@ export default function Donate() {
         </section>
         <section className="donate-panel">
           <h2>2. Donation details</h2>
-          <label>Affected disaster location<select name="location_id" value={form.location_id} onChange={update} required><option value="">Select location</option>{locations.map((l) => <option key={l.location_id} value={l.location_id}>{l.location_name} – {l.district}, {l.state}</option>)}</select></label>
+          <label>Affected area<select name="location_id" value={form.location_id} onChange={update} required><option value="">Select location</option>{locations.map((l) => <option key={l.location_id} value={l.location_id}>{l.location_name} – {l.district}, {l.state}</option>)}</select></label>
           <label>Donation amount (₹)<input type="number" name="amount" min="1" step="0.01" value={form.amount} onChange={update} required placeholder="Enter amount"/></label>
         </section>
         <section className="donate-panel payment-panel">
           <h2>3. Pay using UPI QR</h2>
-          {UPI_ID ? <><img className="donate-qr" src={qrUrl} alt="UPI payment QR code"/><p><strong>UPI ID:</strong> {UPI_ID}</p><p>Scan using any UPI app and pay the amount entered above.</p></> : <p className="config-warning">UPI QR is awaiting organization payment details. Configure VITE_UPI_ID in frontend/.env before accepting donations.</p>}
+          {qrReady ? <><img className="donate-qr" src={QR_IMAGE} alt="UPI payment QR code" onError={() => setQrReady(false)}/>{UPI_ID && <p><strong>UPI ID:</strong> {UPI_ID}</p>}<p>Scan using any UPI app and pay the amount entered above.</p></> : <p className="config-warning">The payment QR has not been added yet. Add your QR image as frontend/public/gpay-qr.png.</p>}
           <label>UPI transaction/reference ID<input name="transaction_reference" value={form.transaction_reference} onChange={update} required placeholder="Enter UPI reference number"/></label>
           <label>Payment screenshot / PDF<input type="file" accept=".png,.jpg,.jpeg,.webp,.pdf" onChange={(e) => setProof(e.target.files?.[0] || null)} required/></label>
           <p className="payment-note">Do not upload bank passwords, OTPs or card details. A screenshot is supporting evidence only; payment is verified separately by the coordinator.</p>
         </section>
         {error && <p className="form-error" role="alert">{error}</p>}
         {message && <p className="form-success" role="status">{message}</p>}
-        <button className="public-btn primary submit-donation" type="submit" disabled={busy || !UPI_ID}>{busy ? "Submitting..." : "Submit donation"}</button>
+        <button className="public-btn primary submit-donation" type="submit" disabled={busy || !qrReady}>{busy ? "Submitting..." : "Submit donation"}</button>
       </form>
     </div>
   </div>;

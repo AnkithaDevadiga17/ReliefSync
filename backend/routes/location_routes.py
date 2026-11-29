@@ -4,6 +4,13 @@ from decimal import Decimal, InvalidOperation
 from flask import Blueprint, jsonify, request, session
 
 from config.db import get_db_connection
+import scope
+from location_types import (
+    GEOGRAPHICAL_TYPES,
+    OPERATIONAL_TYPES,
+    category_of,
+    is_known_type
+)
 
 
 location_bp = Blueprint("locations", __name__)
@@ -72,6 +79,48 @@ def validate_location_data(data):
     if len(location_type) > 30:
         return None, "Location type must not exceed 30 characters."
 
+    if not is_known_type(location_type):
+        return None, (
+            "Select a valid location type: "
+            + ", ".join(GEOGRAPHICAL_TYPES + OPERATIONAL_TYPES) + "."
+        )
+
+    category = category_of(location_type)
+
+    # Operational locations must belong to an affected geographical area.
+    parent_location_id = None
+
+    if category == "operational":
+
+        try:
+            parent_location_id = int(data.get("parent_location_id"))
+
+            if parent_location_id <= 0:
+                raise ValueError
+
+        except (ValueError, TypeError):
+            return None, "Select the affected area this location belongs to."
+
+    # Geographical areas can be linked to the disasters that affected them.
+    # None = the request did not mention disasters (leave links unchanged).
+    disaster_ids = None
+
+    if category == "geographical" and "disaster_ids" in data:
+
+        raw_ids = data.get("disaster_ids")
+
+        if not isinstance(raw_ids, list):
+            return None, "Disaster selection must be a list."
+
+        try:
+            disaster_ids = sorted({int(value) for value in raw_ids})
+
+        except (ValueError, TypeError):
+            return None, "Select valid disasters."
+
+        if any(value <= 0 for value in disaster_ids):
+            return None, "Select valid disasters."
+
     if len(district) > 100:
         return None, "District must not exceed 100 characters."
 
@@ -125,7 +174,10 @@ def validate_location_data(data):
         "country": country,
         "latitude": latitude,
         "longitude": longitude,
-        "pincode": pincode or None
+        "pincode": pincode or None,
+        "category": category,
+        "parent_location_id": parent_location_id,
+        "disaster_ids": disaster_ids
     }, None
 
 
@@ -161,11 +213,139 @@ def location_exists(cursor, location, exclude_id=None):
 
 
 # --------------------------------------------------
+# HELPER: CHECK PARENT AREA AND DISASTERS
+# --------------------------------------------------
+# Returns (error_message, status_code) or (None, None).
+
+def check_relations(cursor, location, location_id=None):
+
+    if location["category"] == "operational":
+
+        parent_id = location["parent_location_id"]
+
+        if location_id is not None and parent_id == location_id:
+            return "A location cannot belong to itself.", 400
+
+        cursor.execute(
+            "SELECT location_type FROM locations WHERE location_id = %s",
+            (parent_id,)
+        )
+
+        parent = cursor.fetchone()
+
+        if not parent:
+            return "The selected affected area does not exist.", 404
+
+        if category_of(parent["location_type"]) != "geographical":
+            return (
+                "An operational location must belong to an affected "
+                "geographical area, not to another operational site."
+            ), 400
+
+    elif location["disaster_ids"]:
+
+        placeholders = ", ".join(["%s"] * len(location["disaster_ids"]))
+
+        cursor.execute(
+            f"""
+            SELECT COUNT(*) AS total
+            FROM disasters
+            WHERE disaster_id IN ({placeholders})
+            """,
+            tuple(location["disaster_ids"])
+        )
+
+        if cursor.fetchone()["total"] != len(location["disaster_ids"]):
+            return "One or more selected disasters do not exist.", 404
+
+    return None, None
+
+
+# --------------------------------------------------
+# HELPER: SAVE DISASTER LINKS OF AN AFFECTED AREA
+# --------------------------------------------------
+# A disaster's own location (disasters.location_id) is always kept linked.
+
+def sync_disaster_links(cursor, location_id, disaster_ids):
+
+    cursor.execute(
+        "SELECT disaster_id FROM disasters WHERE location_id = %s",
+        (location_id,)
+    )
+
+    wanted = set(disaster_ids or [])
+    wanted.update(row["disaster_id"] for row in cursor.fetchall())
+
+    cursor.execute(
+        "SELECT disaster_id FROM disaster_areas WHERE location_id = %s",
+        (location_id,)
+    )
+
+    existing = {row["disaster_id"] for row in cursor.fetchall()}
+
+    for disaster_id in existing - wanted:
+        cursor.execute(
+            """
+            DELETE FROM disaster_areas
+            WHERE location_id = %s AND disaster_id = %s
+            """,
+            (location_id, disaster_id)
+        )
+
+    for disaster_id in wanted - existing:
+        cursor.execute(
+            """
+            INSERT INTO disaster_areas (disaster_id, location_id)
+            VALUES (%s, %s)
+            """,
+            (disaster_id, location_id)
+        )
+
+
+# --------------------------------------------------
 # GET: VIEW ALL LOCATIONS
 # --------------------------------------------------
 
 @location_bp.route("/locations", methods=["GET"])
 def get_locations():
+
+    # Optional filters used by the disaster-first workflow:
+    #   ?disaster_id=4  -> only the affected areas of that disaster
+    #   ?parent_id=21   -> only the operational locations of that area
+    # Without a filter every location is returned (used by other modules).
+
+    filters = []
+    values = []
+
+    for argument in ("disaster_id", "parent_id"):
+
+        if argument in request.args:
+
+            number = request.args.get(argument, type=int)
+
+            if number is None or number <= 0:
+                return jsonify({
+                    "success": False,
+                    "message": f"Invalid {argument}."
+                }), 400
+
+            if argument == "disaster_id":
+                filters.append(
+                    """
+                    l.location_id IN (
+                        SELECT location_id FROM disaster_areas
+                        WHERE disaster_id = %s
+                    )
+                    """
+                )
+            else:
+                filters.append("l.parent_location_id = %s")
+
+            values.append(number)
+
+    where_clause = (
+        "WHERE " + " AND ".join(filters) if filters else ""
+    )
 
     connection = None
 
@@ -174,23 +354,93 @@ def get_locations():
 
         with connection.cursor() as cursor:
 
-            cursor.execute("""
+            cursor.execute(f"""
                 SELECT
-                    location_id,
-                    location_name,
-                    location_type,
-                    district,
-                    state,
-                    country,
-                    latitude,
-                    longitude,
-                    pincode,
-                    created_at
-                FROM locations
-                ORDER BY location_name ASC
-            """)
+                    l.location_id,
+                    l.location_name,
+                    l.location_type,
+                    l.district,
+                    l.state,
+                    l.country,
+                    l.latitude,
+                    l.longitude,
+                    l.pincode,
+                    l.created_at,
+                    l.parent_location_id,
+                    p.location_name AS parent_location_name,
+
+                    (SELECT COUNT(*) FROM locations c
+                      WHERE c.parent_location_id = l.location_id
+                    ) AS operational_count,
+
+                    (SELECT COUNT(*) FROM shelters s
+                      WHERE s.location_id = l.location_id
+                    ) AS shelter_count,
+
+                    (SELECT COALESCE(SUM(s.capacity), 0) FROM shelters s
+                      WHERE s.location_id = l.location_id
+                    ) AS shelter_capacity,
+
+                    (SELECT COALESCE(SUM(s.occupied_count), 0) FROM shelters s
+                      WHERE s.location_id = l.location_id
+                    ) AS shelter_occupied,
+
+                    (SELECT COUNT(*) FROM volunteers v
+                      WHERE v.location_id = l.location_id
+                    ) AS volunteer_count,
+
+                    (SELECT COUNT(*) FROM resources r
+                      WHERE r.location_id = l.location_id
+                    ) AS resource_count
+
+                FROM locations l
+
+                LEFT JOIN locations p
+                    ON p.location_id = l.parent_location_id
+
+                {where_clause}
+
+                ORDER BY l.location_name ASC
+            """, values)
 
             locations = cursor.fetchall()
+
+            # Which disasters affected which area.
+            cursor.execute("""
+                SELECT disaster_id, location_id FROM disaster_areas
+            """)
+
+            disasters_by_area = {}
+
+            for link in cursor.fetchall():
+                disasters_by_area.setdefault(
+                    link["location_id"], []
+                ).append(link["disaster_id"])
+
+        for location in locations:
+
+            category = category_of(location["location_type"])
+
+            location["location_category"] = category
+
+            # An operational location inherits the disasters of its area.
+            area_id = (
+                location["location_id"]
+                if category == "geographical"
+                else location["parent_location_id"]
+            )
+
+            location["disaster_ids"] = sorted(
+                disasters_by_area.get(area_id, [])
+            )
+
+            for key in (
+                "shelter_capacity",
+                "shelter_occupied"
+            ):
+                location[key] = int(location[key] or 0)
+
+        locations = scope.restrict(locations, "location_id")
 
         return jsonify({
             "success": True,
@@ -247,6 +497,16 @@ def add_location():
                     "message": "This location already exists."
                 }), 409
 
+            relation_error, relation_status = check_relations(
+                cursor, location
+            )
+
+            if relation_error:
+                return jsonify({
+                    "success": False,
+                    "message": relation_error
+                }), relation_status
+
             cursor.execute("""
                 INSERT INTO locations (
                     location_name,
@@ -256,9 +516,10 @@ def add_location():
                     country,
                     latitude,
                     longitude,
-                    pincode
+                    pincode,
+                    parent_location_id
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """, (
                 location["location_name"],
                 location["location_type"],
@@ -267,10 +528,16 @@ def add_location():
                 location["country"],
                 location["latitude"],
                 location["longitude"],
-                location["pincode"]
+                location["pincode"],
+                location["parent_location_id"]
             ))
 
             new_location_id = cursor.lastrowid
+
+            if location["category"] == "geographical":
+                sync_disaster_links(
+                    cursor, new_location_id, location["disaster_ids"]
+                )
 
         connection.commit()
 
@@ -333,7 +600,7 @@ def update_location(location_id):
         with connection.cursor() as cursor:
 
             cursor.execute("""
-                SELECT location_id
+                SELECT location_id, location_type
                 FROM locations
                 WHERE location_id = %s
                 FOR UPDATE
@@ -346,6 +613,43 @@ def update_location(location_id):
                     "success": False,
                     "message": "Location not found."
                 }), 404
+
+            relation_error, relation_status = check_relations(
+                cursor, location, location_id
+            )
+
+            if relation_error:
+                return jsonify({
+                    "success": False,
+                    "message": relation_error
+                }), relation_status
+
+            # An affected area that is already in use cannot be turned
+            # into an operational site.
+            if (
+                location["category"] == "operational"
+                and category_of(existing_location["location_type"])
+                == "geographical"
+            ):
+                cursor.execute("""
+                    SELECT
+                      (SELECT COUNT(*) FROM locations
+                        WHERE parent_location_id = %s)
+                      + (SELECT COUNT(*) FROM disasters
+                        WHERE location_id = %s)
+                      + (SELECT COUNT(*) FROM disaster_areas
+                        WHERE location_id = %s) AS total
+                """, (location_id, location_id, location_id))
+
+                if cursor.fetchone()["total"] > 0:
+                    return jsonify({
+                        "success": False,
+                        "message": (
+                            "This affected area has operational locations "
+                            "or disasters linked to it, so it cannot be "
+                            "changed to an operational type."
+                        )
+                    }), 409
 
             if location_exists(
                 cursor,
@@ -367,7 +671,8 @@ def update_location(location_id):
                     country = %s,
                     latitude = %s,
                     longitude = %s,
-                    pincode = %s
+                    pincode = %s,
+                    parent_location_id = %s
                 WHERE location_id = %s
             """, (
                 location["location_name"],
@@ -378,8 +683,23 @@ def update_location(location_id):
                 location["latitude"],
                 location["longitude"],
                 location["pincode"],
+                location["parent_location_id"],
                 location_id
             ))
+
+            if location["category"] == "geographical":
+
+                # Only change disaster links when the form sent them.
+                if location["disaster_ids"] is not None:
+                    sync_disaster_links(
+                        cursor, location_id, location["disaster_ids"]
+                    )
+
+            else:
+                cursor.execute(
+                    "DELETE FROM disaster_areas WHERE location_id = %s",
+                    (location_id,)
+                )
 
         connection.commit()
 
@@ -475,6 +795,15 @@ def delete_location(location_id):
                 if result["total"] > 0:
                     linked_records.append(table_name)
 
+            cursor.execute("""
+                SELECT COUNT(*) AS total
+                FROM locations
+                WHERE parent_location_id = %s
+            """, (location_id,))
+
+            if cursor.fetchone()["total"] > 0:
+                linked_records.append("operational_locations")
+
             if linked_records:
                 return jsonify({
                     "success": False,
@@ -484,6 +813,12 @@ def delete_location(location_id):
                     ),
                     "linked_modules": linked_records
                 }), 409
+
+            # Remove the area's disaster links first.
+            cursor.execute(
+                "DELETE FROM disaster_areas WHERE location_id = %s",
+                (location_id,)
+            )
 
             cursor.execute("""
                 DELETE FROM locations

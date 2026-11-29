@@ -7,6 +7,7 @@ from flask import Blueprint, jsonify, request, session
 from config.db import get_db_connection
 
 
+import scope
 resource_bp = Blueprint("resources", __name__)
 
 RESOURCE_MANAGERS = {"admin", "coordinator", "ngo"}
@@ -390,6 +391,9 @@ def get_resources():
 
                 location_summary = []
 
+
+        resources = scope.restrict(resources, "location_id")
+        location_summary = scope.restrict(location_summary, "location_id")
 
         return jsonify({
             "success": True,

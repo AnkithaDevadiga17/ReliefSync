@@ -1,4 +1,4 @@
-﻿from decimal import Decimal
+from decimal import Decimal
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -30,6 +30,7 @@ from routes.auth_routes import auth_bp
 from routes.user_routes import user_bp
 from routes.location_routes import location_bp
 from routes.public_routes import public_bp
+from routes.impact_routes import impact_bp
 
 
 class ReliefJSONProvider(DefaultJSONProvider):
@@ -107,7 +108,7 @@ frontend_origins = [
 
     for origin in os.getenv(
         "FRONTEND_ORIGINS",
-        "http://localhost:5173"
+        "http://localhost:5173,http://127.0.0.1:5173"
     ).split(",")
 
     if origin.strip()
@@ -232,6 +233,11 @@ app.register_blueprint(
 
 app.register_blueprint(
     public_bp,
+    url_prefix="/api"
+)
+
+app.register_blueprint(
+    impact_bp,
     url_prefix="/api"
 )
 

@@ -2,6 +2,7 @@ from flask import request, session, jsonify, g, current_app
 from config.db import get_db_connection
 
 
+import scope as scope_module
 ALL_ROLES = {"admin", "coordinator", "ngo", "volunteer"}
 OPERATORS = {"admin", "coordinator", "ngo"}
 MANAGERS = {"admin", "coordinator"}
@@ -41,12 +42,30 @@ PUBLIC_ENDPOINTS = {
 }
 
 
+def is_public_proof_upload(path, method):
+    """POST /api/public/donations/<id>/proof - anonymous donors attach their
+    payment screenshot right after submitting the public donation form."""
+    if method != "POST":
+        return False
+    parts = path.strip("/").split("/")
+    return (
+        len(parts) == 5
+        and parts[:3] == ["api", "public", "donations"]
+        and parts[3].isdigit()
+        and parts[4] == "proof"
+    )
+
+
 def path_matches(path, prefix):
     return path == prefix or path.startswith(prefix + "/")
 
 
 def allowed_roles(path, method):
     if path == "/api/session":
+        return ALL_ROLES
+
+    # Any signed-in user may change their own password (Profile page).
+    if path == "/api/change-password" and method == "POST":
         return ALL_ROLES
 
     if path in ADMIN_ONLY or path.startswith("/api/users/"):
@@ -70,12 +89,19 @@ def allowed_roles(path, method):
         return RESOURCE_MANAGERS
     if path_matches(path, "/api/allocations"):
         return RESOURCE_MANAGERS
+    if method == "PUT" and path_matches(path, "/api/volunteer/my-assignments"):
+        return VOLUNTEERS
     if path_matches(path, "/api/volunteers"):
         return MANAGERS
     if path_matches(path, "/api/volunteer-locations"):
         return OPERATORS
     if path_matches(path, "/api/volunteer-assignments"):
         return MANAGERS
+    if path_matches(path, "/api/impact-statistics"):
+        # Reads and new reports: admin/coordinator/ngo. Verification: admin.
+        if method == "PUT":
+            return {"admin"}
+        return OPERATORS
     if path_matches(path, "/api/donations"):
         if path.endswith("/status"):
             return MANAGERS
@@ -111,6 +137,9 @@ def register_security(app):
         # Public endpoints are checked by exact path AND method. In
         # particular, logout must be allowed to clear an expired session.
         if (request.path, request.method) in PUBLIC_ENDPOINTS:
+            return None
+
+        if is_public_proof_upload(request.path, request.method):
             return None
 
         user_id = session.get("user_id")
@@ -164,6 +193,37 @@ def register_security(app):
                 "success": False,
                 "message": "You do not have permission to perform this action.",
             }), 403
+
+        # Module 10: coordinators and NGO users are limited to their assigned
+        # disasters/areas. Fails closed if the scope cannot be loaded.
+        g.scope = None
+
+        if role in scope_module.RESTRICTED_ROLES:
+            connection = None
+            try:
+                connection = get_db_connection()
+                with connection.cursor() as cursor:
+                    g.scope = scope_module.load_scope(cursor, user["user_id"])
+                    problem = scope_module.check_request(
+                        cursor,
+                        g.scope,
+                        request.method,
+                        request.path,
+                        request.args,
+                        request.get_json(silent=True),
+                    )
+            except Exception:
+                current_app.logger.exception("Could not verify user scope.")
+                return jsonify({
+                    "success": False,
+                    "message": "Unable to verify your access.",
+                }), 503
+            finally:
+                if connection:
+                    connection.close()
+
+            if problem:
+                return scope_module.deny_response(problem)
 
         return None
 

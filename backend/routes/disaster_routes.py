@@ -6,6 +6,8 @@ import pymysql
 from flask import Blueprint, jsonify, request, session
 
 from config.db import get_db_connection
+import scope
+from location_types import category_of
 
 
 disaster_bp = Blueprint("disasters", __name__)
@@ -43,6 +45,42 @@ def check_access(allowed_roles):
             "success": False,
             "message": "You do not have permission to perform this action."
         }), 403
+
+    return None
+
+
+# --------------------------------------------------
+# CHECK THE AFFECTED AREA
+# --------------------------------------------------
+# A disaster's location must be an affected GEOGRAPHICAL area, not an
+# operational site such as a relief camp or volunteer home base.
+# Returns an error response or None.
+
+def check_affected_area(cursor, location_id):
+
+    cursor.execute("""
+        SELECT location_id, location_type
+        FROM locations
+        WHERE location_id = %s
+    """, (location_id,))
+
+    location = cursor.fetchone()
+
+    if not location:
+        return jsonify({
+            "success": False,
+            "message": "Selected location does not exist."
+        }), 404
+
+    if category_of(location["location_type"]) != "geographical":
+        return jsonify({
+            "success": False,
+            "message": (
+                "Select an affected geographical area (village, town, "
+                "city, taluk or disaster-affected area), not a relief "
+                "camp, shelter or volunteer home base."
+            )
+        }), 400
 
     return None
 
@@ -232,6 +270,8 @@ def get_disasters():
 
             disasters = cursor.fetchall()
 
+        disasters = scope.restrict(disasters, "disaster_id")
+
         return jsonify({
             "success": True,
             "count": len(disasters),
@@ -284,18 +324,14 @@ def create_disaster():
 
         with connection.cursor() as cursor:
 
-            # Verify that the selected location exists.
-            cursor.execute("""
-                SELECT location_id
-                FROM locations
-                WHERE location_id = %s
-            """, (disaster["location_id"],))
+            # Verify that the selected location exists and is an
+            # affected geographical area.
+            area_error = check_affected_area(
+                cursor, disaster["location_id"]
+            )
 
-            if not cursor.fetchone():
-                return jsonify({
-                    "success": False,
-                    "message": "Selected location does not exist."
-                }), 404
+            if area_error:
+                return area_error
 
             cursor.execute("""
                 INSERT INTO disasters (
@@ -323,6 +359,12 @@ def create_disaster():
             ))
 
             disaster_id = cursor.lastrowid
+
+            # Link the disaster to its affected area.
+            cursor.execute("""
+                INSERT INTO disaster_areas (disaster_id, location_id)
+                VALUES (%s, %s)
+            """, (disaster_id, disaster["location_id"]))
 
         connection.commit()
 
@@ -427,13 +469,15 @@ def update_disaster(disaster_id):
         with connection.cursor() as cursor:
 
             cursor.execute("""
-                SELECT disaster_id
+                SELECT disaster_id, location_id
                 FROM disasters
                 WHERE disaster_id = %s
                 FOR UPDATE
             """, (disaster_id,))
 
-            if not cursor.fetchone():
+            existing_disaster = cursor.fetchone()
+
+            if not existing_disaster:
                 return jsonify({
                     "success": False,
                     "message": "Disaster not found."
@@ -442,17 +486,12 @@ def update_disaster(disaster_id):
             # Verify a new location if one was selected.
             if "location_id" in update_fields:
 
-                cursor.execute("""
-                    SELECT location_id
-                    FROM locations
-                    WHERE location_id = %s
-                """, (update_fields["location_id"],))
+                area_error = check_affected_area(
+                    cursor, update_fields["location_id"]
+                )
 
-                if not cursor.fetchone():
-                    return jsonify({
-                        "success": False,
-                        "message": "Selected location does not exist."
-                    }), 404
+                if area_error:
+                    return area_error
 
             assignments = [
                 f"{field} = %s"
@@ -478,6 +517,24 @@ def update_disaster(disaster_id):
             values.append(disaster_id)
 
             cursor.execute(query, tuple(values))
+
+            # If the affected area was changed, replace the old area link
+            # with the new one so the two never disagree.
+            if (
+                "location_id" in update_fields
+                and update_fields["location_id"]
+                != existing_disaster["location_id"]
+            ):
+                cursor.execute("""
+                    DELETE FROM disaster_areas
+                    WHERE disaster_id = %s AND location_id = %s
+                """, (disaster_id, existing_disaster["location_id"]))
+
+                cursor.execute("""
+                    INSERT IGNORE INTO disaster_areas
+                        (disaster_id, location_id)
+                    VALUES (%s, %s)
+                """, (disaster_id, update_fields["location_id"]))
 
         connection.commit()
 
@@ -574,6 +631,11 @@ def delete_disaster(disaster_id):
                     ),
                     "linked_modules": linked_modules
                 }), 409
+
+            cursor.execute(
+                "DELETE FROM disaster_areas WHERE disaster_id = %s",
+                (disaster_id,)
+            )
 
             cursor.execute("""
                 DELETE FROM disasters

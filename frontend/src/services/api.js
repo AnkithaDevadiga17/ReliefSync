@@ -1,12 +1,42 @@
+// -----------------------------------------------------------------------------
+// API base URL
+// -----------------------------------------------------------------------------
+// IMPORTANT: browsers store cookies per host name. "localhost" and "127.0.0.1"
+// are DIFFERENT hosts, so a login made through one is not sent to the other.
+// That mismatch was the cause of "Authentication required" on some pages.
+// Every page must therefore use this single constant.
+//
+// By default the API host follows the host the frontend was opened from.
+// To override it, create frontend/.env with:
+//   VITE_API_BASE_URL=http://localhost:5000/api
+export const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL ||
+  `http://${window.location.hostname}:5000/api`;
 
-const API_BASE_URL = "http://localhost:5000/api";
+// The AuthContext registers a function here. It is called whenever ANY
+// protected request is answered with 401 (session expired / logged out), so
+// the user is returned to the login page automatically.
+let unauthorizedHandler = null;
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = handler;
+}
+
+function notifyUnauthorized(url, response) {
+  if (response.status !== 401 || !unauthorizedHandler) return;
+  // Wrong-password responses from /login must not trigger a redirect.
+  if (/\/(login|register|logout)(\?|$)/.test(url)) return;
+  unauthorizedHandler();
+}
 
 // Send requests to the Flask backend and preserve login sessions.
 export async function apiFetch(url, options = {}) {
-  return fetch(url, {
+  const response = await fetch(url, {
     ...options,
     credentials: "include",
   });
+  notifyUnauthorized(url, response);
+  return response;
 }
 
 // Common API request function.

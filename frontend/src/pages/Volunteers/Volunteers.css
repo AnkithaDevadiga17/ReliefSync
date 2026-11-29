@@ -9,7 +9,7 @@
 .volunteer-error {
   padding: 12px 15px;
   margin: 0 0 16px;
-  border-radius: 7px;
+  border-radius: 3px;
   font-size: 13px;
 }
 
@@ -35,7 +35,7 @@
 }
 
 .volunteer-location-filter label {
-  color: #344054;
+  color: #4f6469;
   font-size: 13px;
   font-weight: 600;
 }
@@ -46,22 +46,22 @@
   box-sizing: border-box;
   padding: 11px 12px;
   border: 1px solid #d0d5dd;
-  border-radius: 6px;
+  border-radius: 3px;
   background: #fff;
-  color: #344054;
+  color: #4f6469;
   font: inherit;
   font-size: 13px;
 }
 
 .volunteer-location-filter select:focus {
   outline: none;
-  border-color: #2457a7;
-  box-shadow: 0 0 0 2px rgba(36, 87, 167, 0.12);
+  border-color: #0b3048;
+  box-shadow: 0 0 0 3px rgba(52, 123, 105, 0.25);
 }
 
 .volunteer-location-filter p {
   margin: 0;
-  color: #667085;
+  color: #687a7e;
   font-size: 12px;
 }
 
@@ -74,24 +74,24 @@
   gap: 5px;
   padding: 14px 17px;
   margin: 20px 0 15px;
-  border-left: 4px solid #2457a7;
+  border-left: 4px solid #0b3048;
   background: #f7f9fc;
 }
 
 .volunteer-current-location span {
-  color: #667085;
+  color: #687a7e;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.4px;
 }
 
 .volunteer-current-location strong {
-  color: #172b4d;
+  color: #183746;
   font-size: 17px;
 }
 
 .volunteer-current-location small {
-  color: #667085;
+  color: #687a7e;
   font-size: 12px;
 }
 
@@ -100,7 +100,7 @@
 
 .volunteer-section-description {
   margin: -5px 0 15px;
-  color: #667085;
+  color: #687a7e;
   font-size: 13px;
   line-height: 1.5;
 }
@@ -119,7 +119,7 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-  color: #344054;
+  color: #4f6469;
   font-size: 13px;
   font-weight: 600;
 }
@@ -131,9 +131,9 @@
   box-sizing: border-box;
   padding: 10px 12px;
   border: 1px solid #d0d5dd;
-  border-radius: 6px;
+  border-radius: 3px;
   background: #fff;
-  color: #344054;
+  color: #4f6469;
   font: inherit;
   font-size: 13px;
 }
@@ -146,8 +146,8 @@
 .volunteer-form select:focus,
 .volunteer-form textarea:focus {
   outline: none;
-  border-color: #2457a7;
-  box-shadow: 0 0 0 2px rgba(36, 87, 167, 0.12);
+  border-color: #0b3048;
+  box-shadow: 0 0 0 3px rgba(52, 123, 105, 0.25);
 }
 
 .volunteer-form input:disabled,
@@ -161,7 +161,7 @@
 }
 
 .volunteer-hint {
-  color: #667085;
+  color: #687a7e;
   font-size: 11px;
   font-weight: 400;
 }
@@ -180,7 +180,7 @@
 .volunteer-cancel-button {
   padding: 10px 15px;
   border: 1px solid #cfd6df;
-  border-radius: 6px;
+  border-radius: 3px;
   background: #fff;
   color: #4f5b6b;
   cursor: pointer;
@@ -210,13 +210,13 @@
 
 .volunteer-assignment-heading h3 {
   margin: 0 0 5px;
-  color: #172b4d;
+  color: #183746;
   font-size: 15px;
 }
 
 .volunteer-assignment-heading p {
   margin: 0;
-  color: #667085;
+  color: #687a7e;
   font-size: 13px;
   line-height: 1.5;
 }
@@ -237,7 +237,7 @@
 .volunteer-complete-button {
   padding: 7px 11px;
   border: 1px solid #cfd6df;
-  border-radius: 5px;
+  border-radius: 3px;
   background: #fff;
   cursor: pointer;
   font: inherit;
@@ -246,13 +246,13 @@
 }
 
 .volunteer-edit-button {
-  color: #2457a7;
-  background: #e7effb;
-  border-color: #d4e3f8;
+  color: #0b3048;
+  background: #e3eee9;
+  border-color: #cbd5d0;
 }
 
 .volunteer-edit-button:hover {
-  background: #d4e3f8;
+  background: #cbd5d0;
 }
 
 .volunteer-delete-button {
@@ -292,19 +292,19 @@
   padding: 20px;
   margin: 18px 0;
   border: 1px solid #d8e4f5;
-  border-radius: 8px;
+  border-radius: 3px;
   background: #f7faff;
 }
 
 .volunteer-empty h3 {
   margin: 0 0 8px;
-  color: #2457a7;
+  color: #0b3048;
   font-size: 15px;
 }
 
 .volunteer-empty p {
   margin: 0;
-  color: #667085;
+  color: #687a7e;
   font-size: 13px;
   line-height: 1.5;
 }
@@ -337,3 +337,8 @@
   }
 
 }
+/* Dashboard-consistent look */
+.module-page .module-page-header h1 { font-family: Georgia, serif; font-weight: 600; color: #0b3048; }
+.module-page .module-section-card, .module-page .module-stat-card { border-radius: 3px; box-shadow: none; border-color: #dce3df; }
+.module-page .module-status { border-radius: 3px; }
+.module-page .module-page-header h1 { font-family: Georgia, serif; }

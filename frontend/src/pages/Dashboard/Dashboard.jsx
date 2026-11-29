@@ -82,6 +82,14 @@ function VolunteerDashboard() {
 
   const [assignments, setAssignments] = useState([]);
 
+  const [areas, setAreas] = useState([]);
+
+  const [sites, setSites] = useState([]);
+
+  const [completingId, setCompletingId] = useState(null);
+
+  const [notice, setNotice] = useState("");
+
   const [stats, setStats] = useState({
 
     total_assignments: 0,
@@ -105,6 +113,49 @@ function VolunteerDashboard() {
 
 
   // ----------------------------------------
+  // MARK MY TASK AS COMPLETED
+  // ----------------------------------------
+
+  const completeTask = async (assignment) => {
+
+    if (!window.confirm(
+      "Mark this task as completed? This cannot be undone."
+    )) return;
+
+    try {
+
+      setCompletingId(assignment.assignment_id);
+
+      setError("");
+
+      setNotice("");
+
+      await apiRequest(
+        `/volunteer/my-assignments/${assignment.assignment_id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ assignment_status: "completed" })
+        }
+      );
+
+      setNotice("Task marked as completed. Thank you for your help!");
+
+      await loadMyDashboard();
+
+    } catch (err) {
+
+      setError(err.message || "Unable to update the task.");
+
+    } finally {
+
+      setCompletingId(null);
+
+    }
+
+  };
+
+
+  // ----------------------------------------
   // LOAD MY ASSIGNMENTS
   // ----------------------------------------
 
@@ -123,6 +174,10 @@ function VolunteerDashboard() {
       setProfile(response.profile || null);
 
       setAssignments(response.assignments || []);
+
+      setAreas(response.areas || []);
+
+      setSites(response.sites || []);
 
       setStats(response.stats || {
 
@@ -273,6 +328,10 @@ function VolunteerDashboard() {
 
       </div>
 
+
+      {notice && (
+        <div className="volunteer-dashboard-notice">{notice}</div>
+      )}
 
       {/* ERROR */}
 
@@ -428,10 +487,14 @@ function VolunteerDashboard() {
                         <div className="volunteer-dashboard-task-details">
 
                           <div>
-                            <small>Affected Location</small>
+                            <small>Affected Area</small>
 
                             <strong>
-                              {assignment.location_name || "—"}
+                              {(assignment.areas || []).length > 0
+                                ? assignment.areas
+                                    .map(area => area.area_name)
+                                    .join(", ")
+                                : assignment.location_name || "—"}
                             </strong>
 
                             <span>
@@ -519,9 +582,95 @@ function VolunteerDashboard() {
 
                         )}
 
+
+                        <div style={{ marginTop: "14px" }}>
+
+                          <button
+                            type="button"
+                            className="module-primary-button"
+                            disabled={
+                              completingId === assignment.assignment_id
+                            }
+                            onClick={() => completeTask(assignment)}
+                          >
+                            {completingId === assignment.assignment_id
+                              ? "Saving..."
+                              : "✔ Mark as Completed"}
+                          </button>
+
+                        </div>
+
                       </div>
 
                     ))}
+
+                  </div>
+
+                )}
+
+              </SectionCard>
+
+
+              {/* MY AREA AND RELIEF SITES */}
+
+              <SectionCard title="My Area and Relief Sites">
+
+                {areas.length === 0 ? (
+
+                  <p>No area information is available yet.</p>
+
+                ) : (
+
+                  <div className="volunteer-dashboard-task-list">
+
+                    {areas.map(area => {
+
+                      const areaSites = sites.filter(
+                        site => site.area_id === area.area_id
+                      );
+
+                      return (
+
+                        <div
+                          className="volunteer-dashboard-task"
+                          key={area.area_id}
+                        >
+
+                          <h3>
+                            {area.area_name}
+                            {area.is_home_area ? " (your home area)" : ""}
+                          </h3>
+
+                          {areaSites.length === 0 ? (
+
+                            <p>No shelters registered in this area.</p>
+
+                          ) : (
+
+                            <ul>
+
+                              {areaSites.map(site => (
+
+                                <li key={site.shelter_id}>
+                                  <strong>{site.shelter_name}</strong>
+                                  {" — "}
+                                  {displayLabel(site.status)}
+                                  {" ("}
+                                  {site.occupied_count}/{site.capacity}
+                                  {" occupied)"}
+                                </li>
+
+                              ))}
+
+                            </ul>
+
+                          )}
+
+                        </div>
+
+                      );
+
+                    })}
 
                   </div>
 

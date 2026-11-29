@@ -65,7 +65,8 @@ def public_locations():
                     l.location_id, l.location_name, l.district, l.state, l.country,
                     l.latitude, l.longitude
                 FROM locations l
-                INNER JOIN disasters d ON d.location_id = l.location_id
+                INNER JOIN disaster_areas da ON da.location_id = l.location_id
+                INNER JOIN disasters d ON d.disaster_id = da.disaster_id
                 WHERE LOWER(d.status) IN ('reported', 'active', 'monitoring')
                 ORDER BY l.state, l.district, l.location_name
             """)
@@ -134,10 +135,15 @@ def public_donation():
         connection = get_db_connection()
         with connection.cursor() as cursor:
             cursor.execute("""SELECT location_id FROM locations WHERE location_id=%s
-                AND EXISTS (SELECT 1 FROM disasters d WHERE d.location_id=locations.location_id
-                AND LOWER(d.status) IN ('reported','active','monitoring'))""", (location_id,))
+                AND EXISTS (SELECT 1 FROM disaster_areas da
+                    INNER JOIN disasters d ON d.disaster_id=da.disaster_id
+                    WHERE da.location_id=locations.location_id
+                    AND LOWER(d.status) IN ('reported','active','monitoring'))""", (location_id,))
             if not cursor.fetchone():
-                return jsonify({"success": False, "message": "Choose a location with a current active disaster."}), 400
+                return jsonify({"success": False, "message": "Choose an area with a current active disaster."}), 400
+            cursor.execute("SELECT donation_id FROM donations WHERE LOWER(transaction_reference)=LOWER(%s) LIMIT 1", (reference,))
+            if cursor.fetchone():
+                return jsonify({"success": False, "message": "This UPI reference has already been submitted. If you made a second payment, use its own reference number."}), 409
             cursor.execute("""INSERT INTO donors (full_name,email,phone) VALUES (%s,%s,%s)
                 ON DUPLICATE KEY UPDATE donor_id=LAST_INSERT_ID(donor_id),
                 full_name=VALUES(full_name), phone=VALUES(phone)""", (name, email, phone))

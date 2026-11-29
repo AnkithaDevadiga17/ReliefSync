@@ -8,3 +8,5 @@ __pycache__/
 node_modules/
 dist/
 .vscode/
+# Private UPI QR code
+frontend/public/gpay-qr.png

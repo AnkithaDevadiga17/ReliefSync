@@ -13,6 +13,7 @@ export default function Sidebar() {
   const menuItems = [
     ["Home", "/"], ["Operations dashboard", "/dashboard"],
     ["Locations", "/locations"], ["Disasters", "/disasters"],
+    ...(role === "admin" || role === "coordinator" || role === "ngo" ? [["Impact statistics", "/impact"]] : []),
     ["Shelters", "/shelters"], ["Resources", "/resources"],
     ...(role === "admin" || role === "coordinator" || role === "ngo" ? [["Resource allocation", "/allocations"]] : []),
     ...(role === "admin" || role === "coordinator" ? [["Volunteer management", "/volunteers"]] : []),
@@ -25,7 +26,7 @@ export default function Sidebar() {
     setLoggingOut(true);
     try { await logout(); }
     catch (error) { console.error("Logout request failed:", error); }
-    finally { navigate("/", { replace: true }); }
+    finally { navigate("/login", { replace: true }); }
   }
 
   return <>

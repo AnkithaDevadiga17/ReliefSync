@@ -5,6 +5,7 @@
 venv/
 __pycache__/
 *.pyc
+private_uploads/
 node_modules/
 dist/
 .vscode/

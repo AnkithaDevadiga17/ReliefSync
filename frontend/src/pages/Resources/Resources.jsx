@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   DataTable,
@@ -49,8 +49,8 @@ function Resources() {
   const role = user?.role?.toLowerCase();
 
   const isAdmin = role === "admin";
-  const isCoordinator = role === "coordinator";
   const isVolunteer = role === "volunteer";
+  const isScoped = ["coordinator", "ngo"].includes(role);
 
   const canManage = [
     "admin",
@@ -64,17 +64,17 @@ function Resources() {
   // -----------------------------------------
 
   const [resources, setResources] = useState([]);
+  const [disasters, setDisasters] = useState([]);
   const [locations, setLocations] = useState([]);
   const [locationSummary, setLocationSummary] = useState([]);
   const [assignedLocation, setAssignedLocation] = useState(null);
 
 
   // -----------------------------------------
-  // LOCATION FILTER
+  // DISASTER FILTER
   // -----------------------------------------
 
-  const [selectedLocationId, setSelectedLocationId] =
-    useState(isCoordinator ? "" : "All");
+  const [selectedDisasterId, setSelectedDisasterId] = useState("");
 
 
   // -----------------------------------------
@@ -107,15 +107,15 @@ function Resources() {
 
 
   // -----------------------------------------
-  // LOAD INVENTORY FOR SELECTED LOCATION
+  // LOAD INVENTORY FOR SELECTED DISASTER
   // -----------------------------------------
 
-  const loadInventory = async (locationId = null) => {
+  const loadInventory = async (disasterId = null) => {
 
     let endpoint = "/resources";
 
-    if (locationId && locationId !== "All") {
-      endpoint += `?location_id=${encodeURIComponent(locationId)}`;
+    if (disasterId) {
+      endpoint += `?disaster_id=${encodeURIComponent(disasterId)}`;
     }
 
     const response = await apiRequest(endpoint);
@@ -132,12 +132,9 @@ function Resources() {
   // INITIAL PAGE LOAD
   // -----------------------------------------
 
-  const loadPage = async () => {
+  const loadPage = useCallback(async () => {
 
     try {
-
-      setLoading(true);
-      setError("");
 
       if (isVolunteer) {
 
@@ -155,33 +152,22 @@ function Resources() {
           scope.assigned_location || null
         );
 
-        setSelectedLocationId(
-          scope.assigned_location_id
-            ? String(scope.assigned_location_id)
-            : ""
-        );
-
         setLocations([]);
 
       } else {
 
-        const locationResponse = await apiRequest("/locations");
+        const disasterResponse = await apiRequest("/disasters");
+        const availableDisasters = disasterResponse.data || [];
 
-        setLocations(locationResponse.data || []);
-
-        if (isCoordinator) {
-
-          setResources([]);
-          setLocationSummary([]);
-          setSelectedLocationId("");
-
-        } else {
-
-          setSelectedLocationId("All");
-
-          await loadInventory();
-
-        }
+        setDisasters(availableDisasters);
+        setLocations([]);
+        setResources([]);
+        setLocationSummary([]);
+        setSelectedDisasterId(
+          isScoped && availableDisasters.length === 1
+            ? String(availableDisasters[0].disaster_id)
+            : ""
+        );
 
       }
 
@@ -197,85 +183,102 @@ function Resources() {
 
     }
 
-  };
+  }, [isScoped, isVolunteer]);
 
 
   useEffect(() => {
-    loadPage();
-  }, []);
+    let active = true;
+
+    Promise.resolve().then(() => {
+      if (active) loadPage();
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [loadPage]);
 
 
   // -----------------------------------------
-  // CHANGE LOCATION
+  // CHANGE DISASTER
   // -----------------------------------------
 
-  const handleLocationSelect = async (e) => {
+  const handleDisasterSelect = (e) => {
 
-    const locationId = e.target.value;
+    const disasterId = e.target.value;
 
-    setSelectedLocationId(locationId);
+    setSelectedDisasterId(disasterId);
+    setLocations([]);
+    setResources([]);
+    setLocationSummary([]);
+    setLoading(Boolean(disasterId));
 
     setError("");
     setNotice("");
 
     setSearch("");
     setStockFilter("All");
-
-    if (!locationId) {
-
-      setResources([]);
-      setLocationSummary([]);
-
-      return;
-    }
-
-    try {
-
-      setLoading(true);
-
-      await loadInventory(locationId);
-
-    } catch (err) {
-
-      setError(
-        err.message || "Unable to load inventory for this location."
-      );
-
-      setResources([]);
-      setLocationSummary([]);
-
-    } finally {
-
-      setLoading(false);
-
-    }
+    setShowForm(false);
+    setResourceForm({ ...emptyResource });
 
   };
 
 
+  useEffect(() => {
+    if (!selectedDisasterId) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const loadDisasterInventory = async () => {
+      try {
+        setLoading(true);
+        setError("");
+
+        const [locationResponse, inventoryResponse] = await Promise.all([
+          apiRequest(
+            `/locations?disaster_id=${encodeURIComponent(selectedDisasterId)}`
+          ),
+          apiRequest(
+            `/resources?disaster_id=${encodeURIComponent(selectedDisasterId)}`
+          )
+        ]);
+
+        if (cancelled) return;
+
+        setLocations(locationResponse.data || []);
+        setResources(inventoryResponse.data || []);
+        setLocationSummary(inventoryResponse.location_summary || []);
+      } catch (err) {
+        if (cancelled) return;
+
+        setError(
+          err.message || "Unable to load inventory for this disaster."
+        );
+        setLocations([]);
+        setResources([]);
+        setLocationSummary([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    loadDisasterInventory();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDisasterId]);
+
+
   // -----------------------------------------
-  // IMPORTANT: FRONTEND LOCATION FILTER
+  // The API returns inventory and summaries for the selected disaster.
   // -----------------------------------------
 
   const locationScopedResources = useMemo(() => {
-
-    // Admin and NGO viewing all locations.
-    if (
-      !selectedLocationId ||
-      selectedLocationId === "All"
-    ) {
-      return resources;
-    }
-
-    // Only show resources belonging to selected location.
-    return resources.filter(resource =>
-
-      String(resource.location_id) ===
-      String(selectedLocationId)
-
-    );
-
-  }, [resources, selectedLocationId]);
+    return resources;
+  }, [resources]);
 
 
   // -----------------------------------------
@@ -283,22 +286,8 @@ function Resources() {
   // -----------------------------------------
 
   const locationScopedSummary = useMemo(() => {
-
-    if (
-      !selectedLocationId ||
-      selectedLocationId === "All"
-    ) {
-      return locationSummary;
-    }
-
-    return locationSummary.filter(location =>
-
-      String(location.location_id) ===
-      String(selectedLocationId)
-
-    );
-
-  }, [locationSummary, selectedLocationId]);
+    return locationSummary;
+  }, [locationSummary]);
 
 
   // -----------------------------------------
@@ -323,13 +312,9 @@ function Resources() {
 
   const handleAddResource = () => {
 
-    const defaultLocation =
-      selectedLocationId &&
-      selectedLocationId !== "All"
-        ? selectedLocationId
-        : locations.length
-          ? String(locations[0].location_id)
-          : "";
+    const defaultLocation = locations.length
+      ? String(locations[0].location_id)
+      : "";
 
     setEditingId(null);
 
@@ -436,6 +421,8 @@ function Resources() {
 
       location_id: Number(resourceForm.location_id),
 
+      disaster_id: Number(selectedDisasterId),
+
       quantity_available: quantity,
 
       minimum_stock: minimumStock
@@ -472,11 +459,7 @@ function Resources() {
 
       setResourceForm({ ...emptyResource });
 
-      await loadInventory(
-        selectedLocationId === "All"
-          ? null
-          : selectedLocationId
-      );
+      await loadInventory(selectedDisasterId);
 
     } catch (err) {
 
@@ -523,11 +506,7 @@ function Resources() {
         response.message || "Resource deleted successfully."
       );
 
-      await loadInventory(
-        selectedLocationId === "All"
-          ? null
-          : selectedLocationId
-      );
+      await loadInventory(selectedDisasterId);
 
     } catch (err) {
 
@@ -602,20 +581,15 @@ function Resources() {
 
 
   // -----------------------------------------
-  // SELECTED LOCATION DETAILS
+  // SELECTED DISASTER DETAILS
   // -----------------------------------------
 
-  const selectedLocation = isVolunteer
-    ? assignedLocation
-    : locations.find(
-        location =>
-          String(location.location_id) ===
-          String(selectedLocationId)
-      ) || null;
+  const selectedDisaster = disasters.find(
+    disaster =>
+      String(disaster.disaster_id) === String(selectedDisasterId)
+  ) || null;
 
-
-  const locationViewReady =
-    !isCoordinator || Boolean(selectedLocationId);
+  const locationViewReady = isVolunteer || Boolean(selectedDisasterId);
 
 
   // -----------------------------------------
@@ -771,7 +745,7 @@ function Resources() {
 
       <PageHeader
         title="Resource Management"
-        description="Manage relief supplies and monitor inventory by location."
+        description="Manage relief supplies and monitor inventory by disaster and affected area."
         action={
           canManage && locationViewReady && locations.length > 0 && (
             <button
@@ -829,54 +803,44 @@ function Resources() {
       )}
 
 
-      {/* LOCATION SELECTOR */}
+      {/* DISASTER SELECTOR */}
 
       {!isVolunteer && (
 
-        <SectionCard title="Select Inventory Location">
+        <SectionCard title="Select Disaster">
 
           <div className="resource-location-filter">
 
-            <label htmlFor="resource-location-filter">
-              View inventory for
+            <label htmlFor="resource-disaster-filter">
+              View inventory for disaster
             </label>
 
             <select
-              id="resource-location-filter"
-              value={selectedLocationId}
-              onChange={handleLocationSelect}
+              id="resource-disaster-filter"
+              value={selectedDisasterId}
+              onChange={handleDisasterSelect}
             >
 
-              {isCoordinator ? (
+              <option value="">
+                Select a disaster
+              </option>
 
-                <option value="">
-                  Select the location you are monitoring
-                </option>
-
-              ) : (
-
-                <option value="All">
-                  All Locations
-                </option>
-
-              )}
-
-              {locations.map(location => (
+              {disasters.map(disaster => (
 
                 <option
-                  key={location.location_id}
-                  value={String(location.location_id)}
+                  key={disaster.disaster_id}
+                  value={String(disaster.disaster_id)}
                 >
-                  {location.location_name}, {location.district}, {location.state}
+                  #{disaster.disaster_id} · {disaster.disaster_type} — {disaster.location_name || disaster.status}
                 </option>
 
               ))}
 
             </select>
 
-            {isCoordinator && (
+            {isScoped && (
               <p>
-                Choose the area you are monitoring to view its inventory.
+                Only disasters assigned to your account are available here.
               </p>
             )}
 
@@ -918,20 +882,26 @@ function Resources() {
           )}
 
 
-          {isCoordinator && !selectedLocationId && (
+          {isScoped && disasters.length === 0 && (
 
             <div className="resource-empty-location">
 
-              <h3>Select a location to monitor</h3>
+              <h3>No disaster assigned</h3>
 
               <p>
-                Choose a location from the dropdown above.
-                The inventory statistics and resource list will
-                update for that area.
+                Ask an administrator to assign a disaster to your account
+                before accessing its resource inventory.
               </p>
 
             </div>
 
+          )}
+
+          {!isVolunteer && !isScoped && !selectedDisasterId && (
+            <div className="resource-empty-location">
+              <h3>Select a disaster</h3>
+              <p>Choose a disaster above to view its affected-area inventory.</p>
+            </div>
           )}
 
 
@@ -945,23 +915,25 @@ function Resources() {
               <div className="resource-current-location">
 
                 <span>
-                  {selectedLocationId === "All"
-                    ? "Showing combined inventory"
-                    : "Currently monitoring"}
+                  {isVolunteer ? "Currently monitoring" : "Selected disaster"}
                 </span>
 
                 <strong>
-                  {selectedLocationId === "All"
-                    ? "All Locations"
-                    : selectedLocation?.location_name || "Selected Location"}
+                  {isVolunteer
+                    ? assignedLocation?.location_name || "Selected Location"
+                    : selectedDisaster
+                      ? `#${selectedDisaster.disaster_id} · ${selectedDisaster.disaster_type}`
+                      : "Selected Disaster"}
                 </strong>
 
-                {selectedLocation && (
+                {(isVolunteer ? assignedLocation : selectedDisaster) && (
                   <small>
-                    {[
-                      selectedLocation.district,
-                      selectedLocation.state
-                    ].filter(Boolean).join(", ")}
+                    {isVolunteer
+                      ? [
+                          assignedLocation.district,
+                          assignedLocation.state
+                        ].filter(Boolean).join(", ")
+                      : selectedDisaster.location_name}
                   </small>
                 )}
 
@@ -1001,14 +973,13 @@ function Resources() {
 
               {/* ADMIN LOCATION OVERVIEW */}
 
-              {isAdmin && selectedLocationId === "All" && (
+              {isAdmin && selectedDisasterId && (
 
-                <SectionCard title="Inventory Overview by Location">
+                <SectionCard title="Inventory Overview by Affected Area">
 
                   <p className="resource-section-description">
-                    Compare resource stock levels across registered
-                    locations. Select a location above to view its
-                    detailed inventory.
+                    Compare resource stock levels across the affected areas
+                    linked to this disaster.
                   </p>
 
                   <DataTable
@@ -1074,7 +1045,7 @@ function Resources() {
 
 
                     <label>
-                      Location *
+                      Affected Area *
 
                       <select
                         name="location_id"
@@ -1083,7 +1054,7 @@ function Resources() {
                         required
                       >
                         <option value="">
-                          Select Location
+                          Select affected area
                         </option>
 
                         {locations.map(location => (

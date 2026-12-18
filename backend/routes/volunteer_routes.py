@@ -1,4 +1,5 @@
 import logging
+import re
 
 import pymysql
 from flask import Blueprint, jsonify, request, session
@@ -7,9 +8,10 @@ from config.db import get_db_connection
 
 
 import scope
+from location_types import category_of, is_known_type
 volunteer_bp = Blueprint("volunteers", __name__)
 
-MANAGER_ROLES = {"admin", "coordinator"}
+MANAGER_ROLES = {"admin", "coordinator", "ngo"}
 READ_ROLES = {"admin", "coordinator", "ngo"}
 
 VOLUNTEER_AVAILABILITY = {
@@ -56,6 +58,114 @@ def check_role(allowed_roles):
         }), 403
 
     return None
+
+
+def check_ngo_assignment_scope(disaster_id, area_id):
+    if str(session.get("role", "")).strip().lower() != "ngo":
+        return None
+
+    current_scope = scope.current()
+    if (
+        current_scope is None
+        or (disaster_id, area_id) not in current_scope.pairs
+    ):
+        return jsonify({
+            "success": False,
+            "message": "You do not have access to that disaster and affected area."
+        }), 403
+
+    return None
+
+
+def ngo_assignment_within_scope(cursor, assignment, current_scope):
+    if current_scope is None or (
+        assignment["disaster_id"],
+        assignment["volunteer_area_id"],
+    ) not in current_scope.pairs:
+        return False
+
+    transfer_match = re.search(
+        r"\[ReliefSync allocation:A(\d+)\]",
+        assignment.get("notes") or "",
+    )
+    if not transfer_match:
+        return True
+
+    cursor.execute("""
+        SELECT
+            a.disaster_id,
+            COALESCE(source.parent_location_id, source.location_id)
+                AS source_area_id,
+            COALESCE(destination.parent_location_id, destination.location_id)
+                AS destination_area_id
+        FROM resource_allocations AS a
+        INNER JOIN resources AS r ON r.resource_id = a.resource_id
+        INNER JOIN locations AS source ON source.location_id = r.location_id
+        INNER JOIN locations AS destination
+            ON destination.location_id = a.destination_location_id
+        WHERE a.allocation_id = %s
+    """, (int(transfer_match.group(1)),))
+    transfer = cursor.fetchone()
+    return bool(
+        transfer
+        and transfer["disaster_id"] == assignment["disaster_id"]
+        and (
+            assignment["disaster_id"],
+            transfer["source_area_id"],
+        ) in current_scope.pairs
+        and (
+            assignment["disaster_id"],
+            transfer["destination_area_id"],
+        ) in current_scope.pairs
+    )
+
+
+def validate_transfer_assignment_scope(cursor, allocation_id, disaster_id):
+    cursor.execute("""
+        SELECT a.allocation_status, a.disaster_id,
+               a.destination_shelter_id,
+               COALESCE(source.parent_location_id, source.location_id)
+                   AS source_area_id,
+               COALESCE(destination.parent_location_id, destination.location_id)
+                   AS destination_area_id,
+               destination.location_type AS destination_type
+        FROM resource_allocations AS a
+        INNER JOIN resources AS r ON r.resource_id = a.resource_id
+        INNER JOIN locations AS source ON source.location_id = r.location_id
+        INNER JOIN locations AS destination
+            ON destination.location_id = a.destination_location_id
+        WHERE a.allocation_id = %s AND a.disaster_id = %s
+        FOR UPDATE
+    """, (allocation_id, disaster_id))
+    transfer = cursor.fetchone()
+    if not transfer:
+        return None, "Transfer allocation not found."
+    source_area_id = transfer["source_area_id"]
+    destination_area_id = transfer["destination_area_id"]
+    if (
+        transfer["destination_shelter_id"] is not None
+        or not is_known_type(transfer["destination_type"])
+        or category_of(transfer["destination_type"]) != "geographical"
+        or source_area_id == destination_area_id
+    ):
+        return None, "The linked allocation is not an area-to-area transfer."
+
+    cursor.execute("""
+        SELECT location_id
+        FROM disaster_areas
+        WHERE disaster_id = %s AND location_id IN (%s, %s)
+    """, (disaster_id, source_area_id, destination_area_id))
+    linked_areas = {row["location_id"] for row in cursor.fetchall()}
+    if linked_areas != {source_area_id, destination_area_id}:
+        return None, "The transfer areas are no longer linked to this disaster."
+
+    current_scope = scope.current()
+    if current_scope is not None and (
+        (disaster_id, source_area_id) not in current_scope.pairs
+        or (disaster_id, destination_area_id) not in current_scope.pairs
+    ):
+        return None, "You do not have access to both transfer areas."
+    return transfer, None
 
 
 # --------------------------------------------------
@@ -397,7 +507,7 @@ def get_volunteers():
                 "message": "Invalid location selection."
             }), 400
 
-    if role == "coordinator" and selected_location_id is None:
+    if role in {"coordinator", "ngo"} and selected_location_id is None:
 
         return jsonify({
             "success": True,
@@ -438,6 +548,13 @@ def get_volunteers():
                     v.phone,
                     v.skills,
                     v.availability,
+                    EXISTS (
+                        SELECT 1
+                        FROM volunteer_assignments AS active_assignment
+                        WHERE active_assignment.volunteer_id = v.volunteer_id
+                          AND active_assignment.assignment_status
+                              IN ('assigned', 'in_progress')
+                    ) AS has_active_assignment,
                     v.registered_at
 
                 FROM volunteers AS v
@@ -886,6 +1003,24 @@ def delete_volunteer(volunteer_id):
                     )
                 }), 409
 
+            cursor.execute("""
+                SELECT document_id
+                FROM volunteer_identity_documents
+                WHERE volunteer_id = %s
+                LIMIT 1
+            """, (volunteer_id,))
+
+            if cursor.fetchone():
+
+                return jsonify({
+                    "success": False,
+                    "message": (
+                        "This volunteer has identity-verification records that "
+                        "must be retained for the audit trail. Mark the profile "
+                        "unavailable instead of deleting it."
+                    )
+                }), 409
+
 
             # Historical assignment rows are protected by the foreign key.
             cursor.execute("""
@@ -967,7 +1102,7 @@ def get_assignments():
                 "message": "Invalid location selection."
             }), 400
 
-    if role == "coordinator" and selected_location_id is None:
+    if role in {"coordinator", "ngo"} and selected_location_id is None:
 
         return jsonify({
             "success": True,
@@ -1000,6 +1135,8 @@ def get_assignments():
                     a.volunteer_id,
                     v.full_name,
                     v.location_id AS volunteer_location_id,
+                    COALESCE(volunteer_location.parent_location_id, v.location_id)
+                        AS volunteer_area_id,
 
                     a.disaster_id,
                     d.disaster_type,
@@ -1012,6 +1149,10 @@ def get_assignments():
                     l.state,
 
                     a.assigned_role,
+                    a.assignment_type,
+                    a.shelter_id,
+                    sh.shelter_name,
+                    a.reporting_shift,
                     a.assignment_status,
                     a.assigned_by,
                     u.full_name AS assigned_by_name,
@@ -1020,11 +1161,17 @@ def get_assignments():
 
                 FROM volunteer_assignments AS a
 
+                LEFT JOIN shelters AS sh
+                    ON sh.shelter_id = a.shelter_id
+
                 INNER JOIN volunteers AS v
                     ON a.volunteer_id = v.volunteer_id
 
                 INNER JOIN disasters AS d
                     ON a.disaster_id = d.disaster_id
+
+                LEFT JOIN locations AS volunteer_location
+                    ON v.location_id = volunteer_location.location_id
 
                 LEFT JOIN locations AS l
                     ON d.location_id = l.location_id
@@ -1037,18 +1184,30 @@ def get_assignments():
 
             if selected_location_id is not None:
 
-                query += """
-                    WHERE (
-                        d.location_id = %s
-                        OR d.disaster_id IN (
-                            SELECT da.disaster_id
-                            FROM disaster_areas AS da
-                            WHERE da.location_id = %s
+                if role == "ngo":
+                    query += """
+                        WHERE COALESCE(
+                            volunteer_location.parent_location_id,
+                            v.location_id
+                        ) = %s
+                    """
+                    parameters.append(selected_location_id)
+                else:
+                    query += """
+                        WHERE (
+                            d.location_id = %s
+                            OR d.disaster_id IN (
+                                SELECT da.disaster_id
+                                FROM disaster_areas AS da
+                                WHERE da.location_id = %s
+                            )
                         )
-                    )
-                """
+                    """
+                    parameters.extend([
+                        selected_location_id,
+                        selected_location_id
+                    ])
 
-                parameters.extend([selected_location_id, selected_location_id])
 
             query += " ORDER BY a.assigned_at DESC"
 
@@ -1056,7 +1215,26 @@ def get_assignments():
 
             assignments = cursor.fetchall()
 
+            if role == "ngo":
+                current_scope = scope.current()
+                assignments = [
+                    assignment
+                    for assignment in assignments
+                    if ngo_assignment_within_scope(
+                        cursor, assignment, current_scope
+                    )
+                ]
+
         assignments = scope.restrict(assignments, "disaster_id")
+        current_scope = scope.current()
+        if current_scope is not None and role != "ngo":
+            assignments = [
+                row for row in assignments
+                if (row.get("disaster_id"), row.get("disaster_location_id")) in current_scope.pairs
+            ]
+
+        for assignment in assignments:
+            assignment.pop("volunteer_area_id", None)
 
         return jsonify({
             "success": True,
@@ -1107,6 +1285,7 @@ def add_assignment():
     required = [
         "volunteer_id",
         "disaster_id",
+        "area_id",
         "assigned_role"
     ]
 
@@ -1127,10 +1306,20 @@ def add_assignment():
     try:
 
         volunteer_id = int(data["volunteer_id"])
-
         disaster_id = int(data["disaster_id"])
+        area_id = int(data["area_id"])
+        allocation_id = (
+            int(data["allocation_id"])
+            if data.get("allocation_id") not in (None, "")
+            else None
+        )
 
-        if volunteer_id <= 0 or disaster_id <= 0:
+        if (
+            volunteer_id <= 0
+            or disaster_id <= 0
+            or area_id <= 0
+            or (allocation_id is not None and allocation_id <= 0)
+        ):
             raise ValueError
 
     except (ValueError, TypeError):
@@ -1139,6 +1328,10 @@ def add_assignment():
             "success": False,
             "message": "Invalid volunteer or disaster ID."
         }), 400
+
+    scope_error = check_ngo_assignment_scope(disaster_id, area_id)
+    if scope_error:
+        return scope_error
 
 
     assigned_role = str(
@@ -1164,6 +1357,35 @@ def add_assignment():
 
     notes = notes.strip() if notes else None
 
+    # Optional (Phase 2): make this a shelter occupancy-reporting assignment.
+    shelter_id = None
+    reporting_shift = None
+    if data.get("shelter_id") not in (None, ""):
+        try:
+            shelter_id = int(data["shelter_id"])
+            if shelter_id <= 0:
+                raise ValueError
+        except (ValueError, TypeError):
+            return jsonify({
+                "success": False,
+                "message": "Invalid shelter."
+            }), 400
+        reporting_shift = str(
+            data.get("reporting_shift") or "any"
+        ).strip().lower()
+        if reporting_shift not in {
+            "morning", "afternoon", "evening", "night", "any"
+        }:
+            return jsonify({
+                "success": False,
+                "message": "Choose a valid reporting shift."
+            }), 400
+        if allocation_id is not None:
+            return jsonify({
+                "success": False,
+                "message": "A transport task cannot also be a shelter reporting assignment."
+            }), 400
+
     connection = None
 
     try:
@@ -1172,12 +1394,110 @@ def add_assignment():
 
         with connection.cursor() as cursor:
 
+            transfer_details = None
+            if allocation_id is not None:
+                cursor.execute("""
+                    SELECT a.allocation_id, a.disaster_id, a.resource_id,
+                           a.destination_location_id, a.destination_shelter_id,
+                           a.quantity_allocated, a.allocation_status,
+                           a.source_stock_moved, r.resource_name, r.unit,
+                           r.location_id AS source_location_id,
+                           source.parent_location_id AS source_parent_id,
+                           destination.location_type AS destination_type,
+                           destination.parent_location_id AS destination_parent_id,
+                           destination.location_name AS destination_name,
+                           source_area.location_name AS source_area_name,
+                           destination_area.location_name AS destination_area_name
+                    FROM resource_allocations AS a
+                    INNER JOIN resources AS r ON r.resource_id = a.resource_id
+                    INNER JOIN locations AS source ON source.location_id = r.location_id
+                    INNER JOIN locations AS source_area
+                        ON source_area.location_id = COALESCE(
+                            source.parent_location_id, source.location_id
+                        )
+                    INNER JOIN locations AS destination
+                        ON destination.location_id = a.destination_location_id
+                    INNER JOIN locations AS destination_area
+                        ON destination_area.location_id = COALESCE(
+                            destination.parent_location_id, destination.location_id
+                        )
+                    WHERE a.allocation_id = %s
+                    FOR UPDATE
+                """, (allocation_id,))
+                transfer = cursor.fetchone()
+                if not transfer:
+                    return jsonify({
+                        "success": False,
+                        "message": "Transfer allocation not found.",
+                    }), 404
+                source_area_id = transfer["source_parent_id"] or transfer["source_location_id"]
+                destination_area_id = (
+                    transfer["destination_parent_id"]
+                    or transfer["destination_location_id"]
+                )
+                cursor.execute("""
+                    SELECT location_id
+                    FROM disaster_areas
+                    WHERE disaster_id = %s
+                """, (disaster_id,))
+                area_ids = {row["location_id"] for row in cursor.fetchall()}
+                current_scope = scope.current()
+                if (
+                    transfer["disaster_id"] != disaster_id
+                    or transfer["allocation_status"] != "approved"
+                    or transfer["source_stock_moved"]
+                    or transfer["destination_shelter_id"] is not None
+                    or not is_known_type(transfer["destination_type"])
+                    or category_of(transfer["destination_type"]) != "geographical"
+                    or source_area_id == destination_area_id
+                    or area_id != destination_area_id
+                    or source_area_id not in area_ids
+                    or destination_area_id not in area_ids
+                ):
+                    return jsonify({
+                        "success": False,
+                        "message": "A transport task can only be assigned to an approved area-to-area transfer.",
+                    }), 409
+                if current_scope is not None and (
+                    (disaster_id, source_area_id) not in current_scope.pairs
+                    or (disaster_id, destination_area_id) not in current_scope.pairs
+                ):
+                    return jsonify({
+                        "success": False,
+                        "message": "You do not have access to both transfer areas.",
+                    }), 403
+                marker = f"[ReliefSync allocation:A{allocation_id}]"
+                cursor.execute("""
+                    SELECT assignment_id
+                    FROM volunteer_assignments
+                    WHERE disaster_id = %s
+                      AND LOCATE(%s, COALESCE(notes, '')) > 0
+                      AND assignment_status IN ('assigned', 'in_progress')
+                    LIMIT 1
+                """, (disaster_id, marker))
+                if cursor.fetchone():
+                    return jsonify({
+                        "success": False,
+                        "message": "This transfer already has an active transport task.",
+                    }), 409
+                transfer_details = {
+                    "marker": marker,
+                    "source_area_id": source_area_id,
+                    "destination_area_id": destination_area_id,
+                    "source_area_name": transfer["source_area_name"],
+                    "destination_area_name": transfer["destination_area_name"],
+                    "resource_name": transfer["resource_name"],
+                    "quantity": transfer["quantity_allocated"],
+                    "unit": transfer["unit"],
+                }
+
             # Lock volunteer to prevent simultaneous assignment.
             cursor.execute("""
                 SELECT
                     volunteer_id,
                     location_id,
-                    availability
+                    availability,
+                    verification_status
                 FROM volunteers
                 WHERE volunteer_id = %s
                 FOR UPDATE
@@ -1191,6 +1511,13 @@ def add_assignment():
                     "success": False,
                     "message": "Volunteer not found."
                 }), 404
+
+            if volunteer["verification_status"] != "Approved":
+
+                return jsonify({
+                    "success": False,
+                    "message": "Only volunteers with approved identity verification can be assigned."
+                }), 409
 
 
             if volunteer["location_id"] is None:
@@ -1244,29 +1571,39 @@ def add_assignment():
                 }), 400
 
 
-            # AREA VALIDATION (Module 3 model): the volunteer's area
-            # (their location, or that location's parent area) must be
-            # one of the disaster's affected areas.
+            # The selected affected area must belong to the selected disaster.
             cursor.execute("""
                 SELECT 1
-                FROM locations AS vl
-                WHERE vl.location_id = %s
-                  AND COALESCE(vl.parent_location_id, vl.location_id) IN (
-                        SELECT da.location_id
-                        FROM disaster_areas AS da
-                        WHERE da.disaster_id = %s
-                      )
+                FROM disaster_areas
+                WHERE disaster_id = %s AND location_id = %s
                 LIMIT 1
-            """, (volunteer["location_id"], disaster_id))
+            """, (disaster_id, area_id))
 
             if not cursor.fetchone():
+                return jsonify({
+                    "success": False,
+                    "message": "The selected affected area is not linked to this disaster."
+                }), 400
 
+            # The volunteer must be based in the exact selected area, or in
+            # an operational site whose parent_location_id is that area.
+            cursor.execute("""
+                SELECT 1
+                FROM locations AS volunteer_location
+                WHERE volunteer_location.location_id = %s
+                  AND COALESCE(
+                        volunteer_location.parent_location_id,
+                        volunteer_location.location_id
+                      ) = %s
+                LIMIT 1
+            """, (volunteer["location_id"], area_id))
+
+            if not cursor.fetchone():
                 return jsonify({
                     "success": False,
                     "message": (
-                        "This volunteer is not based in an area affected "
-                        "by this disaster. Select a volunteer registered "
-                        "in one of the disaster's affected areas."
+                        "The selected volunteer is not registered in the "
+                        "chosen affected area or one of its operational sites."
                     )
                 }), 400
 
@@ -1276,10 +1613,9 @@ def add_assignment():
                 SELECT assignment_id
                 FROM volunteer_assignments
                 WHERE volunteer_id = %s
-                  AND disaster_id = %s
                   AND assignment_status IN ('assigned', 'in_progress')
                 LIMIT 1
-            """, (volunteer_id, disaster_id))
+            """, (volunteer_id,))
 
             if cursor.fetchone():
 
@@ -1288,21 +1624,116 @@ def add_assignment():
                     "message": "This volunteer already has an active assignment for this disaster."
                 }), 409
 
+            if shelter_id is not None:
+                # The shelter must sit in the chosen affected area, be open,
+                # and the coordinator must hold this exact disaster + area.
+                current_scope = scope.current()
+                if (
+                    current_scope is not None
+                    and (disaster_id, area_id) not in current_scope.pairs
+                ):
+                    connection.rollback()
+                    return jsonify({
+                        "success": False,
+                        "message": "You do not have access to that disaster and affected area."
+                    }), 403
+
+                cursor.execute("""
+                    SELECT s.shelter_id, s.status
+                    FROM shelters AS s
+                    INNER JOIN locations AS l
+                        ON l.location_id = s.location_id
+                    WHERE s.shelter_id = %s
+                      AND COALESCE(l.parent_location_id, l.location_id) = %s
+                    FOR UPDATE
+                """, (shelter_id, area_id))
+                chosen_shelter = cursor.fetchone()
+                if not chosen_shelter:
+                    connection.rollback()
+                    return jsonify({
+                        "success": False,
+                        "message": "That shelter does not belong to the selected affected area."
+                    }), 400
+                if chosen_shelter["status"] == "temporarily_closed":
+                    connection.rollback()
+                    return jsonify({
+                        "success": False,
+                        "message": "Volunteers cannot be assigned to a temporarily closed shelter."
+                    }), 409
+
+                # One active reporting responsibility per shelter and shift.
+                cursor.execute("""
+                    SELECT assignment_id
+                    FROM volunteer_assignments
+                    WHERE shelter_id = %s
+                      AND assignment_status IN ('assigned', 'in_progress')
+                      AND (
+                          reporting_shift = %s
+                          OR reporting_shift = 'any'
+                          OR %s = 'any'
+                      )
+                    LIMIT 1
+                """, (shelter_id, reporting_shift, reporting_shift))
+                if cursor.fetchone():
+                    connection.rollback()
+                    return jsonify({
+                        "success": False,
+                        "message": "Another volunteer already has this shelter's reporting responsibility for that shift."
+                    }), 409
+
+            if transfer_details:
+                delivery_instructions = data.get("delivery_instructions")
+                if (
+                    delivery_instructions is not None
+                    and not isinstance(delivery_instructions, str)
+                ):
+                    return jsonify({
+                        "success": False,
+                        "message": "Delivery instructions must be text.",
+                    }), 400
+                instructions = (
+                    delivery_instructions.strip()
+                    if delivery_instructions
+                    else "Follow the coordinator's delivery instructions."
+                )
+                notes = (
+                    f"{transfer_details['marker']}\n"
+                    f"Disaster ID: {disaster_id}\n"
+                    f"Resource: {transfer_details['resource_name']} "
+                    f"{transfer_details['quantity']} {transfer_details['unit']}\n"
+                    f"Source area: {transfer_details['source_area_name']}\n"
+                    f"Destination area: {transfer_details['destination_area_name']}\n"
+                    f"Delivery instructions: {instructions}"
+                )
+                assigned_role = "Resource transfer driver"
+                if len(notes) > 2000:
+                    return jsonify({
+                        "success": False,
+                        "message": "Delivery instructions are too long.",
+                    }), 400
 
             cursor.execute("""
                 INSERT INTO volunteer_assignments (
                     volunteer_id,
                     disaster_id,
+                    area_id,
+                    shelter_id,
+                    assignment_type,
+                    reporting_shift,
                     assigned_role,
                     assignment_status,
                     assigned_by,
                     notes
                 )
 
-                VALUES (%s, %s, %s, 'assigned', %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'assigned', %s, %s)
             """, (
                 volunteer_id,
                 disaster_id,
+                area_id,
+                shelter_id,
+                "shelter_reporting" if shelter_id is not None else "general",
+                reporting_shift,
                 assigned_role,
                 session.get("user_id"),
                 notes
@@ -1368,6 +1799,8 @@ def update_assignment(assignment_id):
     if access_error:
         return access_error
 
+    role = str(session.get("role", "")).strip().lower()
+
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -1400,6 +1833,61 @@ def update_assignment(assignment_id):
         connection = get_db_connection()
 
         with connection.cursor() as cursor:
+
+            if role == "ngo":
+                cursor.execute("""
+                    SELECT
+                        a.disaster_id,
+                        a.notes,
+                        COALESCE(volunteer_location.parent_location_id, v.location_id)
+                            AS volunteer_area_id
+                    FROM volunteer_assignments AS a
+                    INNER JOIN volunteers AS v
+                        ON v.volunteer_id = a.volunteer_id
+                    LEFT JOIN locations AS volunteer_location
+                        ON volunteer_location.location_id = v.location_id
+                    WHERE a.assignment_id = %s
+                """, (assignment_id,))
+            else:
+                cursor.execute("""
+                    SELECT disaster_id, notes
+                    FROM volunteer_assignments
+                    WHERE assignment_id = %s
+                """, (assignment_id,))
+            reference = cursor.fetchone()
+            if reference:
+                if role == "ngo":
+                    scope_error = check_ngo_assignment_scope(
+                        reference["disaster_id"],
+                        reference["volunteer_area_id"],
+                    )
+                    if scope_error:
+                        return scope_error
+
+                marker = re.search(
+                    r"\[ReliefSync allocation:A(\d+)\]",
+                    reference.get("notes") or "",
+                )
+                if marker:
+                    linked_allocation, scope_error = validate_transfer_assignment_scope(
+                        cursor,
+                        int(marker.group(1)),
+                        reference["disaster_id"],
+                    )
+                    if scope_error:
+                        status = 403 if "access" in scope_error.lower() else 409
+                        return jsonify({
+                            "success": False,
+                            "message": scope_error,
+                        }), status
+                    if (
+                        new_status == "completed"
+                        and linked_allocation["allocation_status"] != "dispatched"
+                    ):
+                        return jsonify({
+                            "success": False,
+                            "message": "A transfer task can only be completed after dispatch.",
+                        }), 409
 
             cursor.execute("""
                 SELECT

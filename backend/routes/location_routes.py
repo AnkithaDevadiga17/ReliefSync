@@ -23,7 +23,8 @@ location_bp = Blueprint("locations", __name__)
 def has_location_permission():
     return (
         "user_id" in session
-        and session.get("role") in ["admin", "coordinator"]
+        and str(session.get("role", "")).lower()
+        in {"admin", "coordinator", "ngo"}
     )
 
 
@@ -471,7 +472,7 @@ def add_location():
     if not has_location_permission():
         return jsonify({
             "success": False,
-            "message": "Only administrators and coordinators can add locations."
+            "message": "You do not have permission to add locations."
         }), 403
 
     data = request.get_json(silent=True)
@@ -483,6 +484,15 @@ def add_location():
             "success": False,
             "message": error
         }), 400
+
+    if (
+        str(session.get("role", "")).lower() == "ngo"
+        and location["category"] != "operational"
+    ):
+        return jsonify({
+            "success": False,
+            "message": "NGOs can add operational locations only."
+        }), 403
 
     connection = None
 
@@ -579,7 +589,7 @@ def update_location(location_id):
     if not has_location_permission():
         return jsonify({
             "success": False,
-            "message": "Only administrators and coordinators can edit locations."
+            "message": "You do not have permission to edit locations."
         }), 403
 
     data = request.get_json(silent=True)
@@ -613,6 +623,15 @@ def update_location(location_id):
                     "success": False,
                     "message": "Location not found."
                 }), 404
+
+            if str(session.get("role", "")).lower() == "ngo" and (
+                category_of(existing_location["location_type"]) != "operational"
+                or location["category"] != "operational"
+            ):
+                return jsonify({
+                    "success": False,
+                    "message": "NGOs can edit operational locations only."
+                }), 403
 
             relation_error, relation_status = check_relations(
                 cursor, location, location_id
@@ -741,7 +760,7 @@ def delete_location(location_id):
     if not has_location_permission():
         return jsonify({
             "success": False,
-            "message": "Only administrators and coordinators can delete locations."
+            "message": "You do not have permission to delete locations."
         }), 403
 
     connection = None
@@ -752,7 +771,7 @@ def delete_location(location_id):
         with connection.cursor() as cursor:
 
             cursor.execute("""
-                SELECT location_id, location_name
+                SELECT location_id, location_name, location_type
                 FROM locations
                 WHERE location_id = %s
                 FOR UPDATE
@@ -765,6 +784,15 @@ def delete_location(location_id):
                     "success": False,
                     "message": "Location not found."
                 }), 404
+
+            if (
+                str(session.get("role", "")).lower() == "ngo"
+                and category_of(location["location_type"]) != "operational"
+            ):
+                return jsonify({
+                    "success": False,
+                    "message": "NGOs can delete operational locations only."
+                }), 403
 
             # Do not delete locations already used by other modules.
             linked_tables = [

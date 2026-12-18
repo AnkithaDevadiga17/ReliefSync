@@ -177,10 +177,13 @@ function Disasters() {
 
       setError("");
 
-      await Promise.all([
-        loadDisasters(),
-        loadLocations()
-      ]);
+      const requests = [loadDisasters()];
+      if (role === "volunteer") {
+        setLocations([]);
+      } else {
+        requests.push(loadLocations());
+      }
+      await Promise.all(requests);
 
     } catch (err) {
 

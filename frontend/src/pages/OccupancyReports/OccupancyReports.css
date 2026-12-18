@@ -1,0 +1,20 @@
+.or-page{width:min(1200px,100%);margin:0 auto;padding-bottom:40px;display:grid;gap:16px}
+.or-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.or-tabs button{padding:9px 14px;border:1px solid #cbd5d0;border-radius:4px;background:#f7f8f5;color:#183746;font:inherit;font-weight:650;cursor:pointer}
+.or-tabs button.active{background:#0b604e;border-color:#0b604e;color:#fff}
+.or-sub{display:block;color:#687a7e;margin-top:2px}
+.or-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.or-actions button,.or-approve,.or-reject{padding:8px 12px;border:0;border-radius:3px;font:inherit;font-weight:650;cursor:pointer}
+.or-approve{background:#0b604e;color:#fff}
+.or-reject{background:#a52c2c;color:#fff}
+.or-link{background:none;border:0;color:#0b604e;text-decoration:underline;padding:6px;font:inherit;font-weight:650;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}
+.or-detail td{background:#f7f8f5}
+.or-detail ul{margin:6px 0 0;padding-left:18px}
+.or-reason{display:grid;gap:6px;font-weight:650;color:#42536b;margin-bottom:8px}
+.or-reason textarea{width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5d0;border-radius:4px;font:inherit}
+.or-ok{color:#22653c;display:block;margin-bottom:6px}
+.or-warn{color:#8a5a00;background:#fff6e0;padding:6px 8px;border-radius:3px;display:block;margin-bottom:6px}
+.or-message{padding:10px 12px;border-radius:4px;margin:0}
+.or-message.error{color:#a52c2c;background:#fff0ef}
+.or-message.success{color:#22653c;background:#eaf7ef}

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate, useLocation, Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import AdminContactCard from "../../components/AdminContactCard";
 import "./Login.css";
 
 function Login() {
@@ -92,8 +93,12 @@ function Login() {
           New volunteer? <Link to="/register">Create an account</Link>
         </p>
         <p className="login-footer">
+          Coordinator or NGO? <Link to="/register?type=coordinator">Apply with proof of authority</Link>
+        </p>
+        <p className="login-footer">
           <Link to="/">&larr; Back to home</Link>
         </p>
+        <AdminContactCard heading="Need help signing in?" compact />
       </div>
     </div>
   );

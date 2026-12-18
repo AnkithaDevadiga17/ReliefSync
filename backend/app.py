@@ -23,11 +23,14 @@ from routes.shelter_routes import shelter_bp
 from routes.resource_routes import resource_bp
 from routes.allocation_routes import allocation_bp
 from routes.volunteer_routes import volunteer_bp
+from routes.volunteer_verification_routes import volunteer_verification_bp
 from routes.volunteer_dashboard_routes import volunteer_dashboard_bp
+from routes.occupancy_routes import occupancy_bp
 from routes.donation_routes import donation_bp
 from routes.analytics_routes import analytics_bp
 from routes.auth_routes import auth_bp
 from routes.user_routes import user_bp
+from routes.workflow_routes import workflow_bp
 from routes.location_routes import location_bp
 from routes.public_routes import public_bp
 from routes.impact_routes import impact_bp
@@ -200,9 +203,20 @@ app.register_blueprint(
     url_prefix="/api"
 )
 
+app.register_blueprint(
+    volunteer_verification_bp,
+    url_prefix="/api"
+)
+
 # Personal volunteer dashboard
 app.register_blueprint(
     volunteer_dashboard_bp,
+    url_prefix="/api"
+)
+
+# Phase 2: volunteer shelter occupancy reporting and coordinator review
+app.register_blueprint(
+    occupancy_bp,
     url_prefix="/api"
 )
 
@@ -238,6 +252,11 @@ app.register_blueprint(
 
 app.register_blueprint(
     impact_bp,
+    url_prefix="/api"
+)
+
+app.register_blueprint(
+    workflow_bp,
     url_prefix="/api"
 )
 

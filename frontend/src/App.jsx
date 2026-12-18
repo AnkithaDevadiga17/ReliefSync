@@ -16,6 +16,9 @@ import Shelters from "./pages/Shelters/Shelters";
 import Resources from "./pages/Resources/Resources";
 import Allocations from "./pages/Allocations/Allocations";
 import Volunteers from "./pages/Volunteers/Volunteers";
+import VolunteerVerification from "./pages/VolunteerVerification/VolunteerVerification";
+import VolunteerShelterReports from "./pages/VolunteerShelterReports/VolunteerShelterReports";
+import OccupancyReports from "./pages/OccupancyReports/OccupancyReports";
 import Donations from "./pages/Donations/Donations";
 import Analytics from "./pages/Analytics/Analytics";
 import Profile from "./pages/Profile/Profile";
@@ -73,15 +76,20 @@ function AppLayout() {
           <Route path="/register" element={<Register />} />
           <Route path="/donate" element={<Donate />} />
           <Route path="/dashboard" element={protectedPage(<Dashboard />)} />
-          <Route path="/locations" element={protectedPage(<Locations />)} />
-          <Route path="/disasters" element={protectedPage(<Disasters />)} />
+          <Route path="/locations" element={protectedPage(<Locations />, ["admin", "coordinator", "ngo"])} />
+          <Route path="/disasters" element={protectedPage(<Disasters />, ["admin", "coordinator", "ngo", "volunteer"])} />
           <Route path="/impact" element={protectedPage(<ImpactStatistics />, ["admin", "coordinator", "ngo"])} />
-          <Route path="/shelters" element={protectedPage(<Shelters />)} />
-          <Route path="/resources" element={protectedPage(<Resources />)} />
+          <Route path="/shelters" element={protectedPage(<Shelters />, ["admin", "coordinator", "ngo", "volunteer"])} />
+          <Route path="/resources" element={protectedPage(<Resources />, ["admin", "coordinator", "ngo", "volunteer"])} />
           <Route path="/allocations" element={protectedPage(<Allocations />, ["admin", "coordinator", "ngo"])} />
-          <Route path="/volunteers" element={protectedPage(<Volunteers />)} />
+          <Route path="/volunteers" element={protectedPage(<Volunteers />, ["admin", "coordinator", "ngo"])} />
+          <Route path="/volunteer-verifications" element={protectedPage(<VolunteerVerification />, ["coordinator", "ngo"])} />
+          <Route path="/volunteer-verifications/:volunteerId" element={protectedPage(<VolunteerVerification />, ["coordinator", "ngo"])} />
+          <Route path="/volunteer-verifications/exceptions" element={protectedPage(<VolunteerVerification exceptions />, ["admin"])} />
+          <Route path="/volunteer/shelter-reports" element={protectedPage(<VolunteerShelterReports />, ["volunteer"])} />
+          <Route path="/occupancy-reports" element={protectedPage(<OccupancyReports />, ["admin", "coordinator", "ngo"])} />
           <Route path="/donations" element={protectedPage(<Donations />, ["admin", "coordinator", "ngo"])} />
-          <Route path="/analytics" element={protectedPage(<Analytics />)} />
+          <Route path="/analytics" element={protectedPage(<Analytics />, ["admin", "coordinator", "ngo"])} />
           <Route path="/profile" element={protectedPage(<Profile />)} />
           <Route path="/users" element={protectedPage(<UserManagement />, ["admin"])} />
           <Route path="*" element={<Navigate to="/" replace />} />

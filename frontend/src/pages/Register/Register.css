@@ -28,9 +28,16 @@
 .registration-page form { display:grid; gap:14px; margin:20px 0; }
 .registration-page .terms-label { display:flex; align-items:center; gap:9px; }
 .registration-page .terms-label input { width:auto; }
+.registration-password-row { position:relative; }
+.registration-password-row input { padding-right:42px; }
+.registration-password-toggle { position:absolute; top:50%; right:8px; transform:translateY(-50%); display:flex; padding:4px; border:0; background:transparent; color:#687a7e; cursor:pointer; }
+.registration-password-toggle svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
 .registration-page button[type=submit] { border:0; border-radius: 3px; padding:13px 18px; color:white; background:#0b3048; font-weight:700; cursor:pointer; }
 .registration-page button:disabled { opacity:.6; cursor:wait; }
 .registration-page a { color:#0b3048; }
 
 /* Dashboard-consistent look */
 .registration-page h1, .registration-page h2 { font-family: Georgia, serif; font-weight: 600; color: #0b3048; }
+
+.field-optional{font-weight:400;color:#687a7e;font-size:12px}
+.field-help{display:block;margin-top:4px;font-size:12px;line-height:1.4;color:#687a7e;font-weight:400}

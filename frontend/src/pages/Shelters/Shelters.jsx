@@ -82,6 +82,9 @@ function Shelters() {
 
   const role = user?.role?.toLowerCase();
 
+  // Coordinators and NGOs only ever receive their assigned disasters.
+  const isScoped = ["coordinator", "ngo"].includes(role);
+
   const isVolunteer = role === "volunteer";
 
   const canManage = [
@@ -536,6 +539,11 @@ function Shelters() {
 
   };
 
+  // One assigned disaster: open it straight away instead of asking the user to pick.
+  useEffect(() => {
+    if (isScoped && disasters.length === 1 && !selectedDisasterId) handleDisasterSelect({ target: { value: String(disasters[0].disaster_id) } });
+  }, [isScoped, disasters, selectedDisasterId]);
+
 
   // ----------------------------------------
   // FORM LISTS (disaster -> area -> shelter site)
@@ -927,6 +935,10 @@ function Shelters() {
 
     occupied: shelter.occupied_count,
 
+    occupancySource: shelter.occupancy_source,
+
+    occupancyVerifiedAt: shelter.occupancy_verified_at,
+
     available: shelter.available,
 
     status: shelter.status,
@@ -981,7 +993,20 @@ function Shelters() {
 
     {
       key: "occupied",
-      label: "Occupied"
+      label: "Occupied",
+      render: row => (
+        <>
+          {row.occupied}
+
+          <small className="shelter-area-note" style={{ display: "block" }}>
+            {row.occupancySource === "volunteer_report"
+              ? `Volunteer report, approved${row.occupancyVerifiedAt
+                  ? ` ${new Date(row.occupancyVerifiedAt).toLocaleDateString("en-IN")}`
+                  : ""}`
+              : "Entered manually"}
+          </small>
+        </>
+      )
     },
 
     {
@@ -1125,7 +1150,7 @@ function Shelters() {
               1. Disaster
             </label>
 
-            <select
+            {isScoped && disasters.length === 1 ? (<span style={{ display: "block", padding: "10px 12px", background: "#eef5f1", border: "1px solid #cfe0d8", borderRadius: 3, color: "#183746", fontSize: 14 }}><strong>Your assigned disaster:</strong> {disasterLabel(disasters[0])}</span>) : (<select
               id="shelter-disaster-filter"
               value={selectedDisasterId}
               onChange={handleDisasterSelect}
@@ -1150,7 +1175,7 @@ function Shelters() {
 
               ))}
 
-            </select>
+            </select>)}
 
 
             {selectedDisasterId && (

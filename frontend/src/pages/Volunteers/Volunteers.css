@@ -342,3 +342,21 @@
 .module-page .module-section-card, .module-page .module-stat-card { border-radius: 3px; box-shadow: none; border-color: #dce3df; }
 .module-page .module-status { border-radius: 3px; }
 .module-page .module-page-header h1 { font-family: Georgia, serif; }
+
+/* Disaster-first volunteer scope selector */
+.volunteer-scope-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: end;
+}
+
+.volunteer-scope-grid .volunteer-location-filter select {
+  max-width: 100%;
+}
+
+@media (max-width: 700px) {
+  .volunteer-scope-grid {
+    grid-template-columns: 1fr;
+  }
+}

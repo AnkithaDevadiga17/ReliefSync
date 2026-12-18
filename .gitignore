@@ -1,0 +1,6 @@
+/datasets_for_training/
+/backend/uploads/
+/backend/private_uploads/
+/ReliefSync_Modified_Files.zip
+/reliefsync_db*.sql
+/backend/ml_models/

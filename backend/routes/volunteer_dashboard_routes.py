@@ -1,4 +1,5 @@
 import logging
+import re
 
 from flask import Blueprint, jsonify, request, session
 
@@ -18,10 +19,26 @@ VOLUNTEER_PROFILE_SQL = """
         v.full_name,
         v.email,
         v.phone,
+        v.address,
         v.skills,
         v.location_id,
         v.availability,
+        v.verification_status,
         v.registered_at,
+        EXISTS (
+            SELECT 1
+            FROM volunteer_verification_audit AS audit
+            WHERE audit.volunteer_id = v.volunteer_id
+              AND audit.action = 'request_resubmission'
+              AND audit.created_at > COALESCE(
+                  (
+                      SELECT MAX(document.submitted_at)
+                      FROM volunteer_identity_documents AS document
+                      WHERE document.volunteer_id = v.volunteer_id
+                  ),
+                  v.registered_at
+              )
+        ) AS resubmission_requested,
 
         l.location_name,
         l.district,
@@ -136,6 +153,7 @@ def get_my_volunteer_dashboard():
                     "assignments": [],
                     "areas": [],
                     "sites": [],
+                    "resources": [],
                     "stats": {
                         "total_assignments": 0,
                         "active_assignments": 0,
@@ -159,6 +177,10 @@ def get_my_volunteer_dashboard():
                     a.assignment_status,
                     a.assigned_at,
                     a.notes,
+                    a.assignment_type,
+                    a.shelter_id,
+                    a.reporting_shift,
+                    sh.shelter_name AS assigned_shelter_name,
 
                     d.disaster_type,
                     d.severity,
@@ -183,21 +205,15 @@ def get_my_volunteer_dashboard():
                 LEFT JOIN users AS u
                     ON u.user_id = a.assigned_by
 
+                LEFT JOIN shelters AS sh
+                    ON sh.shelter_id = a.shelter_id
+
                 WHERE a.volunteer_id = %s
 
                 ORDER BY a.assigned_at DESC
             """, (volunteer["volunteer_id"],))
 
             assignments = cursor.fetchall()
-
-            # Affected areas of the assigned disasters, plus the
-            # volunteer's own home area.
-            disaster_ids = sorted({
-                item["disaster_id"] for item in assignments
-            })
-
-            for item in assignments:
-                item["areas"] = []
 
             areas_by_id = {}
 
@@ -208,64 +224,91 @@ def get_my_volunteer_dashboard():
                     "is_home_area": True
                 }
 
-            if disaster_ids:
-                marks = ",".join(["%s"] * len(disaster_ids))
+            home_area = next(iter(areas_by_id.values()), None)
+            for item in assignments:
+                destination_match = re.search(
+                    r"Destination area:\s*([^\r\n]+)",
+                    str(item.get("notes") or ""),
+                    re.IGNORECASE
+                )
+                item["destination_name"] = (
+                    destination_match.group(1).strip()
+                    if destination_match
+                    else volunteer["area_name"]
+                )
+                item["areas"] = (
+                    [{
+                        "area_id": (
+                            volunteer["area_id"]
+                            if item["destination_name"] == volunteer["area_name"]
+                            else None
+                        ),
+                        "area_name": item["destination_name"]
+                    }]
+                    if item["destination_name"]
+                    else []
+                )
 
-                cursor.execute(f"""
-                    SELECT
-                        da.disaster_id,
-                        l.location_id AS area_id,
-                        l.location_name AS area_name
-                    FROM disaster_areas AS da
-                    INNER JOIN locations AS l
-                        ON l.location_id = da.location_id
-                    WHERE da.disaster_id IN ({marks})
-                    ORDER BY l.location_name
-                """, tuple(disaster_ids))
-
-                for row in cursor.fetchall():
-                    for item in assignments:
-                        if item["disaster_id"] == row["disaster_id"]:
-                            item["areas"].append({
-                                "area_id": row["area_id"],
-                                "area_name": row["area_name"]
-                            })
-
-                    areas_by_id.setdefault(row["area_id"], {
-                        "area_id": row["area_id"],
-                        "area_name": row["area_name"],
-                        "is_home_area": False
-                    })
-
-            # Shelters and other operational sites inside those areas.
+            # Show only sites in the volunteer's registered area.
             sites = []
 
-            if areas_by_id:
-                area_ids = sorted(areas_by_id)
-                marks = ",".join(["%s"] * len(area_ids))
-
-                cursor.execute(f"""
+            if home_area:
+                cursor.execute("""
                     SELECT
+                        l.location_id AS site_id,
+                        l.location_name,
+                        l.location_type,
+                        COALESCE(l.parent_location_id, l.location_id)
+                            AS area_id,
                         s.shelter_id,
-                        s.shelter_name,
+                        COALESCE(s.shelter_name, l.location_name)
+                            AS shelter_name,
                         s.status,
                         s.capacity,
                         s.occupied_count,
-                        l.location_id,
-                        l.location_name,
-                        COALESCE(l.parent_location_id, l.location_id)
-                            AS area_id
-                    FROM shelters AS s
-                    INNER JOIN locations AS l
-                        ON l.location_id = s.location_id
-                    WHERE COALESCE(l.parent_location_id, l.location_id)
-                          IN ({marks})
-                    ORDER BY s.shelter_name
-                """, tuple(area_ids))
+                        (s.capacity - s.occupied_count) AS available
+                    FROM locations AS l
+                    LEFT JOIN shelters AS s
+                        ON s.location_id = l.location_id
+                    WHERE l.parent_location_id = %s
+                       OR (
+                           l.location_id = %s
+                           AND s.shelter_id IS NOT NULL
+                       )
+                    ORDER BY l.location_name
+                """, (volunteer["area_id"], volunteer["area_id"]))
 
                 for row in cursor.fetchall():
-                    row["area_name"] = areas_by_id[row["area_id"]]["area_name"]
+                    row["area_name"] = home_area["area_name"]
                     sites.append(row)
+
+            resources = []
+
+            if volunteer["location_id"] is not None:
+                cursor.execute("""
+                    SELECT
+                        r.resource_id,
+                        r.location_id,
+                        l.location_name,
+                        r.resource_name,
+                        r.category,
+                        r.quantity_available,
+                        r.unit,
+                        r.minimum_stock,
+                        CASE
+                            WHEN r.quantity_available <= 0
+                                THEN 'out_of_stock'
+                            WHEN r.quantity_available <= r.minimum_stock
+                                THEN 'low_stock'
+                            ELSE 'available'
+                        END AS stock_status
+                    FROM resources AS r
+                    LEFT JOIN locations AS l
+                        ON l.location_id = r.location_id
+                    WHERE r.location_id = %s
+                    ORDER BY r.resource_name
+                """, (volunteer["location_id"],))
+                resources = cursor.fetchall()
 
 
         # Calculate statistics from this volunteer's own records.
@@ -300,6 +343,8 @@ def get_my_volunteer_dashboard():
             "areas": list(areas_by_id.values()),
 
             "sites": sites,
+
+            "resources": resources,
 
             "stats": {
                 "total_assignments": total,
@@ -373,10 +418,10 @@ def complete_my_assignment(assignment_id):
                 }), 404
 
             cursor.execute("""
-                SELECT assignment_id, volunteer_id, assignment_status
+                SELECT assignment_id, volunteer_id, assignment_status,
+                       disaster_id, notes
                 FROM volunteer_assignments
                 WHERE assignment_id = %s
-                FOR UPDATE
             """, (assignment_id,))
 
             assignment = cursor.fetchone()
@@ -390,6 +435,44 @@ def complete_my_assignment(assignment_id):
                 return jsonify({
                     "success": False,
                     "message": "Assignment not found."
+                }), 404
+
+            marker = re.search(
+                r"\[ReliefSync allocation:A(\d+)\]",
+                assignment.get("notes") or "",
+            )
+            if marker:
+                cursor.execute("""
+                    SELECT allocation_status
+                    FROM resource_allocations
+                    WHERE allocation_id = %s AND disaster_id = %s
+                    FOR UPDATE
+                """, (int(marker.group(1)), assignment["disaster_id"]))
+                linked_allocation = cursor.fetchone()
+                if (
+                    not linked_allocation
+                    or linked_allocation["allocation_status"] != "dispatched"
+                ):
+                    return jsonify({
+                        "success": False,
+                        "message": "A transfer task can only be completed after dispatch.",
+                    }), 409
+
+            cursor.execute("""
+                SELECT assignment_id, volunteer_id, assignment_status
+                FROM volunteer_assignments
+                WHERE assignment_id = %s
+                FOR UPDATE
+            """, (assignment_id,))
+            assignment = cursor.fetchone()
+            if (
+                not assignment
+                or int(assignment["volunteer_id"])
+                != int(volunteer["volunteer_id"])
+            ):
+                return jsonify({
+                    "success": False,
+                    "message": "Assignment not found.",
                 }), 404
 
             if assignment["assignment_status"] not in {

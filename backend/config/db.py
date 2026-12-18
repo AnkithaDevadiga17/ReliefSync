@@ -59,3 +59,19 @@ def get_db_connection():
         write_timeout=10,
         autocommit=False
     )
+
+
+def use_read_committed_transaction(connection):
+    """Use fresh statement snapshots for serialized inventory operations."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED"
+        )
+
+
+def is_retryable_transaction_error(error):
+    return (
+        isinstance(error, pymysql.err.OperationalError)
+        and bool(error.args)
+        and error.args[0] in {1205, 1213}
+    )

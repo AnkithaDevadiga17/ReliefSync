@@ -12,7 +12,7 @@ import {
   StatusBadge
 } from "../../components/ModuleUI";
 
-import { apiRequest } from "../../services/api";
+import { apiFetch, apiRequest, API_BASE_URL } from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
 
 import "./Dashboard.css";
@@ -68,6 +68,11 @@ function displayLabel(value) {
 
 }
 
+function displaySkills(value) {
+  return String(value || "")
+    .replace(/\bResue\b/gi, "Rescue");
+}
+
 
 // ==================================================
 // VOLUNTEER PERSONAL DASHBOARD
@@ -86,7 +91,11 @@ function VolunteerDashboard() {
 
   const [sites, setSites] = useState([]);
 
+  const [resources, setResources] = useState([]);
+
   const [completingId, setCompletingId] = useState(null);
+  const [identityFile, setIdentityFile] = useState(null);
+  const [uploadingDocument, setUploadingDocument] = useState(false);
 
   const [notice, setNotice] = useState("");
 
@@ -179,6 +188,8 @@ function VolunteerDashboard() {
 
       setSites(response.sites || []);
 
+      setResources(response.resources || []);
+
       setStats(response.stats || {
 
         total_assignments: 0,
@@ -203,6 +214,36 @@ function VolunteerDashboard() {
 
     }
 
+  };
+
+  const submitReplacementDocument = async (event) => {
+    event.preventDefault();
+    if (!identityFile) {
+      setError("Choose a replacement identity document.");
+      return;
+    }
+    const body = new FormData();
+    body.append("identity_document", identityFile);
+    try {
+      setUploadingDocument(true);
+      setError("");
+      setNotice("");
+      const response = await apiFetch(
+        `${API_BASE_URL}/volunteer-verifications/my-document`,
+        { method: "POST", body },
+      );
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.success === false) {
+        throw new Error(result.message || "Unable to submit the replacement document.");
+      }
+      setIdentityFile(null);
+      setNotice(result.message || "Replacement document received.");
+      await loadMyDashboard();
+    } catch (err) {
+      setError(err.message || "Unable to submit the replacement document.");
+    } finally {
+      setUploadingDocument(false);
+    }
   };
 
 
@@ -272,6 +313,16 @@ function VolunteerDashboard() {
 
   );
 
+  const assignedDisasters = useMemo(() => {
+    const uniqueDisasters = new Map();
+    assignments.forEach(assignment => {
+      if (!uniqueDisasters.has(assignment.disaster_id)) {
+        uniqueDisasters.set(assignment.disaster_id, assignment);
+      }
+    });
+    return Array.from(uniqueDisasters.values());
+  }, [assignments]);
+
 
   // ----------------------------------------
   // PAGE UI
@@ -281,13 +332,20 @@ function VolunteerDashboard() {
 
     <div className="dashboard-page volunteer-dashboard-page">
 
-      <PageHeader
-
-        title={`Welcome, ${profile?.full_name || user?.full_name || "Volunteer"}`}
-
-        description="Your personal disaster response dashboard. View your assignments and track your work."
-
-      />
+      <div className="dashboard-heading-row">
+        <PageHeader
+          title={`Welcome, ${profile?.full_name || user?.full_name || "Volunteer"}`}
+          description="Your response overview, personal assignments and area information."
+        />
+        <button
+          type="button"
+          className="dashboard-refresh-button"
+          onClick={loadMyDashboard}
+          disabled={loading}
+        >
+          {loading ? "Updating..." : "Refresh data"}
+        </button>
+      </div>
 
 
       {/* PROFILE INFORMATION */}
@@ -316,8 +374,28 @@ function VolunteerDashboard() {
           </p>
 
           <small>
-            {profile?.skills || "No skills added to your profile yet."}
+            {profile?.skills
+              ? displaySkills(profile.skills)
+              : "No skills added to your profile yet."}
           </small>
+
+          <div className="volunteer-dashboard-availability">
+            <span>Availability</span>
+            <StatusBadge
+              status={displayLabel(profile?.availability || "Unknown")}
+            />
+          </div>
+          <div className="volunteer-dashboard-availability">
+            <span>Identity verification</span>
+            <StatusBadge
+              status={displayLabel(profile?.verification_status || "Pending")}
+            />
+          </div>
+          {profile?.verification_status !== "Approved" && (
+            <small className="volunteer-verification-note">
+              You can receive disaster assignments after an authorized coordinator approves your verification.
+            </small>
+          )}
 
         </div>
 
@@ -328,6 +406,22 @@ function VolunteerDashboard() {
 
       </div>
 
+      {profile?.resubmission_requested && (
+        <SectionCard title="Replacement identity document requested">
+          <p>Your coordinator requested a clearer or corrected document. Upload a PDF, JPG or PNG up to 5 MB.</p>
+          <form className="volunteer-resubmission-form" onSubmit={submitReplacementDocument}>
+            <input
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+              onChange={(event) => setIdentityFile(event.target.files?.[0] || null)}
+              required
+            />
+            <button type="submit" className="module-primary-button" disabled={uploadingDocument}>
+              {uploadingDocument ? "Uploading…" : "Submit replacement document"}
+            </button>
+          </form>
+        </SectionCard>
+      )}
 
       {notice && (
         <div className="volunteer-dashboard-notice">{notice}</div>
@@ -505,9 +599,17 @@ function VolunteerDashboard() {
                             </span>
                           </div>
 
+                          <div>
+                            <small>Destination</small>
+                            <strong>
+                              {assignment.destination_name ||
+                                profile.area_name ||
+                                "—"}
+                            </strong>
+                          </div>
 
                           <div>
-                            <small>Assigned Role</small>
+                            <small>Assigned Task</small>
 
                             <strong>
                               {assignment.assigned_role || "—"}
@@ -613,7 +715,8 @@ function VolunteerDashboard() {
 
               {/* MY AREA AND RELIEF SITES */}
 
-              <SectionCard title="My Area and Relief Sites">
+              <section id="volunteer-sites">
+                <SectionCard title="My Area and Relief Sites">
 
                 {areas.length === 0 ? (
 
@@ -642,27 +745,39 @@ function VolunteerDashboard() {
                           </h3>
 
                           {areaSites.length === 0 ? (
-
-                            <p>No shelters registered in this area.</p>
+                            <p>No relief sites are registered in this area.</p>
 
                           ) : (
 
-                            <ul>
-
+                            <div className="volunteer-dashboard-site-list">
                               {areaSites.map(site => (
-
-                                <li key={site.shelter_id}>
-                                  <strong>{site.shelter_name}</strong>
-                                  {" — "}
-                                  {displayLabel(site.status)}
-                                  {" ("}
-                                  {site.occupied_count}/{site.capacity}
-                                  {" occupied)"}
-                                </li>
-
+                                <article
+                                  className="volunteer-dashboard-site"
+                                  key={site.site_id}
+                                >
+                                  <div>
+                                    <strong>{site.shelter_name}</strong>
+                                    <small>
+                                      {displayLabel(site.location_type)}
+                                    </small>
+                                  </div>
+                                  {site.shelter_id ? (
+                                    <div className="volunteer-dashboard-site-metrics">
+                                      <StatusBadge
+                                        status={displayLabel(site.status)}
+                                      />
+                                      <span>
+                                        {site.occupied_count}/{site.capacity} occupied
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <span className="volunteer-dashboard-untracked">
+                                      Shelter status not tracked
+                                    </span>
+                                  )}
+                                </article>
                               ))}
-
-                            </ul>
+                            </div>
 
                           )}
 
@@ -676,7 +791,8 @@ function VolunteerDashboard() {
 
                 )}
 
-              </SectionCard>
+                </SectionCard>
+              </section>
 
 
               {/* ALL ASSIGNMENT HISTORY */}
@@ -783,7 +899,9 @@ function VolunteerDashboard() {
 
 
                             <td>
-                              {assignment.location_name || "—"}
+                              {assignment.destination_name ||
+                                assignment.location_name ||
+                                "—"}
                             </td>
 
 
@@ -822,26 +940,112 @@ function VolunteerDashboard() {
               </SectionCard>
 
 
+              {/* DISASTER REPORTS */}
+
+              <section id="volunteer-disasters">
+                <SectionCard title="Disaster Reports">
+                  {assignedDisasters.length === 0 ? (
+                    <div className="volunteer-dashboard-no-tasks">
+                      <h3>No assigned disaster reports</h3>
+                      <p>
+                        Disaster information will appear here when an
+                        assignment is linked to a response.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="volunteer-dashboard-report-list">
+                      {assignedDisasters.map(assignment => (
+                        <article
+                          className="volunteer-dashboard-report"
+                          key={assignment.disaster_id}
+                        >
+                          <div>
+                            <span className="dashboard-eyebrow">
+                              DISASTER #{assignment.disaster_id}
+                            </span>
+                            <h3>{assignment.disaster_type}</h3>
+                            <p>
+                              {[
+                                assignment.destination_name,
+                                assignment.district,
+                                assignment.state
+                              ].filter(Boolean).join(", ") || "Location not set"}
+                            </p>
+                          </div>
+                          <div className="volunteer-dashboard-report-status">
+                            <StatusBadge
+                              status={displayLabel(assignment.disaster_status)}
+                            />
+                            <StatusBadge
+                              status={displayLabel(assignment.severity)}
+                            />
+                            <small>{formatDate(assignment.incident_date)}</small>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </SectionCard>
+              </section>
+
+              {/* RESOURCE INFORMATION */}
+
+              <section id="volunteer-resources">
+                <SectionCard title="Resource Information">
+                  {resources.length === 0 ? (
+                    <div className="volunteer-dashboard-no-tasks">
+                      <h3>No resources recorded at your location</h3>
+                      <p>
+                        Resource information for your registered location
+                        will appear here when available.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="volunteer-dashboard-resource-list">
+                      {resources.map(resource => (
+                        <article
+                          className="volunteer-dashboard-resource"
+                          key={resource.resource_id}
+                        >
+                          <div>
+                            <strong>{resource.resource_name}</strong>
+                            <small>
+                              {[resource.category, resource.location_name]
+                                .filter(Boolean).join(" · ")}
+                            </small>
+                          </div>
+                          <div>
+                            <span>
+                              {resource.quantity_available} {resource.unit || "units"}
+                            </span>
+                            <StatusBadge
+                              status={displayLabel(resource.stock_status)}
+                            />
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </SectionCard>
+              </section>
+
               {/* QUICK LINKS */}
 
               <SectionCard title="Quick Access">
 
                 <div className="volunteer-dashboard-quick-links">
 
-                  <Link to="/shelters">
-                    🏠 View Shelter Information
-                  </Link>
-
-                  <Link to="/resources">
-                    📦 View Resource Information
-                  </Link>
-
-                  <Link to="/disasters">
-                    🌪️ View Disaster Reports
-                  </Link>
-
+                  <a href="#volunteer-sites">
+                    <span>⌂</span> Shelter Information
+                  </a>
+                  <a href="#volunteer-resources">
+                    <span>▣</span> Resource Information
+                  </a>
+                  <a href="#volunteer-disasters">
+                    <span>◎</span> Disaster Reports
+                  </a>
                   <Link to="/profile">
-                    👤 View My Profile
+                    <span>◉</span> My Profile
                   </Link>
 
                 </div>
@@ -869,6 +1073,10 @@ function VolunteerDashboard() {
 // ==================================================
 
 function OperationsDashboard() {
+  const { user } = useAuth();
+  // Coordinators and NGOs only ever receive their assigned disasters from the
+  // backend; this flag only changes how the page is presented to them.
+  const isScoped = ["coordinator", "ngo"].includes(String(user?.role || "").toLowerCase());
   const [summary, setSummary] = useState(null);
   const [disasters, setDisasters] = useState([]);
   const [locations, setLocations] = useState([]);
@@ -940,6 +1148,11 @@ function OperationsDashboard() {
   const areaVolunteers = inArea(volunteers);
   const areaDonations = inArea(donations);
   const areaAllocations = allocations.filter((row) => selectedLocationId === "all" || String(row.disaster_location_id ?? row.location_id) === selectedLocationId);
+  const scopedLocationIds = useMemo(() => [...new Set(disasters.map((item) => String(item.location_id)))], [disasters]);
+  useEffect(() => {
+    // One assigned area: open it straight away, no picking needed.
+    if (isScoped && scopedLocationIds.length === 1 && selectedLocationId === "all") setSelectedLocationId(scopedLocationIds[0]);
+  }, [isScoped, scopedLocationIds, selectedLocationId]);
   const activeCount = Number(summary?.disasters?.active || 0);
   const shelterCapacity = Number(summary?.shelters?.available || 0);
   const resourceUnits = Number(summary?.resources?.total || 0);
@@ -981,17 +1194,29 @@ function OperationsDashboard() {
   return (
     <div className="dashboard-page operations-dashboard">
       <div className="dashboard-heading-row">
-        <PageHeader title="Operations overview" description="A live view of incidents, response capacity and relief activity across registered locations." />
+        <PageHeader title={isScoped ? "My assignment" : "Operations overview"} description={isScoped ? "The disasters and areas assigned to you, with their shelters, resources, volunteers and relief activity." : "A live view of incidents, response capacity and relief activity across registered locations."} />
         <button className="dashboard-refresh-button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading}>{loading ? "Updating…" : "Refresh data"}</button>
       </div>
+      {!loading && errors.length === 0 && disasters.length === 0 && ["coordinator", "ngo"].includes(String(user?.role || "").toLowerCase()) && <div className="dashboard-data-notice"><strong>No disasters assigned yet.</strong><span>An administrator assigns the disasters you can work on. They will appear here once assigned.</span></div>}
       {errors.length > 0 && <div className="dashboard-data-notice"><strong>Some module data could not be loaded.</strong><span>{errors.join(" · ")}</span></div>}
+      {isScoped && disasters.length > 0 && <section className="dashboard-assignment" aria-label="Assigned disasters">
+        <span className="dashboard-eyebrow">ASSIGNED TO YOU</span>
+        <div className="dashboard-assignment-grid">
+          {disasters.map((item) => <button type="button" key={item.disaster_id} className={`dashboard-assignment-card${String(item.location_id) === selectedLocationId ? " is-selected" : ""}`} onClick={() => setSelectedLocationId(String(item.location_id))}>
+            <strong>{item.disaster_type}</strong>
+            <span>{[item.location_name, item.district, item.state].filter(Boolean).join(", ") || "Location not set"}</span>
+            <small>Since {formatDate(item.incident_date)}</small>
+            <span className="dashboard-assignment-badges"><StatusBadge status={displayLabel(item.status)} /><StatusBadge status={displayLabel(item.severity)} /></span>
+          </button>)}
+        </div>
+      </section>}
       <div className="dashboard-live-stats">
         {statItems.map((item) => <article className="dashboard-live-stat" key={item.label}><span>{item.label}</span><strong>{loading ? "—" : item.value}</strong><small>{item.note}</small></article>)}
       </div>
 
       <section className="dashboard-map-section">
         <div className="dashboard-section-heading"><div><span className="dashboard-eyebrow">GEOGRAPHIC OVERVIEW</span><h2>Incident locations</h2><p>Select a marker or a location to inspect its response information.</p></div>
-          <select aria-label="Filter dashboard by location" value={selectedLocationId} onChange={(event) => setSelectedLocationId(event.target.value)}><option value="all">All monitored locations</option>{locations.filter((location) => disasters.some((item) => String(item.location_id) === String(location.location_id))).map((location) => <option key={location.location_id} value={String(location.location_id)}>{[location.location_name, location.district].filter(Boolean).join(" · ")}</option>)}</select>
+          <select aria-label="Filter dashboard by location" value={selectedLocationId} onChange={(event) => setSelectedLocationId(event.target.value)}><option value="all">{isScoped ? "All my assigned areas" : "All monitored locations"}</option>{locations.filter((location) => disasters.some((item) => String(item.location_id) === String(location.location_id))).map((location) => <option key={location.location_id} value={String(location.location_id)}>{[location.location_name, location.district].filter(Boolean).join(" · ")}</option>)}</select>
         </div>
         <div className="dashboard-map-layout"><div className="dashboard-leaflet-map" ref={mapElementRef} />
           <aside className="dashboard-map-legend"><h3>Incident status</h3><p><i className="legend-dot legend-active" /> Active</p><p><i className="legend-dot legend-reported" /> Reported</p><p><i className="legend-dot legend-monitoring" /> Monitoring</p><p><i className="legend-dot legend-resolved" /> Resolved / closed</p><div className="dashboard-map-total"><strong>{visibleDisasters.length}</strong><span>current incidents shown</span></div><Link to="/disasters">Open disaster register →</Link></aside>

@@ -83,6 +83,9 @@ function Allocations() {
 
   const role = user?.role?.toLowerCase();
 
+  // Coordinators and NGOs only ever receive their assigned disasters.
+  const isScoped = ["coordinator", "ngo"].includes(role);
+
   const canManage = [
     "admin",
     "coordinator",
@@ -105,6 +108,9 @@ function Allocations() {
   const [allocations, setAllocations] = useState([]);
 
   const [shelters, setShelters] = useState([]);
+  const [transportVolunteers, setTransportVolunteers] = useState({});
+  const [selectedVolunteer, setSelectedVolunteer] = useState({});
+  const [deliveryInstructions, setDeliveryInstructions] = useState({});
 
 
   // ----------------------------------------
@@ -147,6 +153,7 @@ function Allocations() {
   const [updatingId, setUpdatingId] = useState(null);
 
   const [deletingId, setDeletingId] = useState(null);
+  const [assigningId, setAssigningId] = useState(null);
 
   const [error, setError] = useState("");
 
@@ -191,9 +198,9 @@ function Allocations() {
   // STOCK OF THE AREA CHOSEN IN THE FORM
   // ----------------------------------------
 
-  const loadFormResources = async (areaId) => {
+  const loadFormResources = async (disasterId, areaId) => {
 
-    if (!areaId) {
+    if (!disasterId || !areaId) {
 
       setResources([]);
 
@@ -203,7 +210,8 @@ function Allocations() {
     try {
 
       const response = await apiRequest(
-        `/resources?location_id=${encodeURIComponent(areaId)}`
+        `/resources?disaster_id=${encodeURIComponent(disasterId)}` +
+          `&location_id=${encodeURIComponent(areaId)}`
       );
 
       setResources(response.data || []);
@@ -317,6 +325,11 @@ function Allocations() {
 
   };
 
+  // One assigned disaster: open it straight away instead of asking the user to pick.
+  useEffect(() => {
+    if (isScoped && disasters.length === 1 && !selectedDisasterId) handleDisasterChange({ target: { value: String(disasters[0].disaster_id) } });
+  }, [isScoped, disasters, selectedDisasterId]);
+
 
   const handleAreaChange = async (e) => {
 
@@ -360,6 +373,48 @@ function Allocations() {
   };
 
 
+  useEffect(() => {
+    let active = true;
+    const areaIds = [...new Set(
+      allocations
+        .filter(item =>
+          item.is_area_transfer
+          && item.allocation_status === "approved"
+          && !["assigned", "in_progress", "completed"].includes(
+            item.transport_assignment_status
+          )
+        )
+        .map(item => item.area_id)
+        .filter(Boolean)
+    )];
+    if (!areaIds.length) return undefined;
+
+    Promise.all(areaIds.map(async areaId => {
+      const response = await apiRequest(
+        `/volunteers?location_id=${encodeURIComponent(areaId)}`
+      );
+      return [areaId, (response.data || []).filter(
+        volunteer =>
+          volunteer.availability === "available"
+          && !volunteer.has_active_assignment
+      )];
+    })).then(entries => {
+      if (active) {
+        setTransportVolunteers(previous => ({
+          ...previous,
+          ...Object.fromEntries(entries)
+        }));
+      }
+    }).catch(err => {
+      if (active) {
+        setError(err.message || "Unable to load available transport volunteers.");
+      }
+    });
+
+    return () => { active = false; };
+  }, [allocations]);
+
+
   // ----------------------------------------
   // FORM INPUT HANDLING
   // ----------------------------------------
@@ -398,7 +453,7 @@ function Allocations() {
     }
 
     if (name === "area_id") {
-      loadFormResources(value);
+      loadFormResources(formData.disaster_id, value);
     }
 
   };
@@ -426,7 +481,7 @@ function Allocations() {
       area_id: areaId
     });
 
-    loadFormResources(areaId);
+    loadFormResources(disasterId, areaId);
 
     setError("");
 
@@ -639,7 +694,7 @@ function Allocations() {
       await refreshCurrentView();
 
       // Refresh inventory to reflect any stock changes.
-      await loadFormResources("");
+      await loadFormResources("", "");
 
     } catch (err) {
 
@@ -662,8 +717,16 @@ function Allocations() {
 
   const updateStatus = async (allocation, newStatus) => {
 
+    const returningDispatched = (
+      newStatus === "cancelled"
+      && allocation.allocation_status === "dispatched"
+    );
     const confirmed = window.confirm(
-      `Change allocation A${String(allocation.allocation_id).padStart(3, "0")} to "${displayLabel(newStatus)}"?`
+      returningDispatched
+        ? `Confirm the dispatched stock has physically returned before cancelling allocation A${String(allocation.allocation_id).padStart(3, "0")}?`
+        : newStatus === "delivered"
+          ? `Verify that allocation A${String(allocation.allocation_id).padStart(3, "0")} was delivered and confirm the inventory update?`
+          : `Change allocation A${String(allocation.allocation_id).padStart(3, "0")} to "${displayLabel(newStatus)}"?`
     );
 
     if (!confirmed) return;
@@ -682,7 +745,9 @@ function Allocations() {
         {
           method: "PUT",
           body: JSON.stringify({
-            allocation_status: newStatus
+            allocation_status: newStatus,
+            ...(newStatus === "delivered" ? { delivery_verified: true } : {}),
+            ...(returningDispatched ? { return_confirmed: true } : {})
           })
         }
       );
@@ -706,6 +771,38 @@ function Allocations() {
 
     }
 
+  };
+
+
+  const assignTransportVolunteer = async (allocation) => {
+    const volunteerId = selectedVolunteer[allocation.allocation_id];
+    if (!volunteerId) {
+      setError("Select an available volunteer for this transfer.");
+      return;
+    }
+
+    try {
+      setAssigningId(allocation.allocation_id);
+      setError("");
+      setNotice("");
+      const response = await apiRequest("/volunteer-assignments", {
+        method: "POST",
+        body: JSON.stringify({
+          volunteer_id: Number(volunteerId),
+          disaster_id: allocation.disaster_id,
+          area_id: allocation.area_id,
+          assigned_role: "Resource transfer driver",
+          allocation_id: allocation.allocation_id,
+          delivery_instructions: deliveryInstructions[allocation.allocation_id] || ""
+        })
+      });
+      setNotice(response.message || "Transport task assigned.");
+      await refreshCurrentView();
+    } catch (err) {
+      setError(err.message || "Unable to assign this transport task.");
+    } finally {
+      setAssigningId(null);
+    }
   };
 
 
@@ -767,7 +864,8 @@ function Allocations() {
 
     const busy =
       updatingId === allocation.allocation_id ||
-      deletingId === allocation.allocation_id;
+      deletingId === allocation.allocation_id ||
+      assigningId === allocation.allocation_id;
 
     if (busy) {
 
@@ -826,11 +924,86 @@ function Allocations() {
           key="dispatch"
           type="button"
           className="allocation-action dispatch"
+          disabled={
+            allocation.is_area_transfer
+            && !["assigned", "in_progress"].includes(
+              allocation.transport_assignment_status
+            )
+          }
           onClick={() => updateStatus(allocation, "dispatched")}
         >
           Mark Dispatched
         </button>
       );
+
+      if (allocation.is_area_transfer) {
+        const assignedStatus = allocation.transport_assignment_status;
+        const volunteers = transportVolunteers[allocation.area_id] || [];
+        if (["assigned", "in_progress", "completed"].includes(assignedStatus)) {
+          buttons.push(
+            <span key="transport-status" className="allocation-transport-status">
+              Transport: {displayLabel(assignedStatus)}
+              {allocation.transport_volunteer_name
+                ? ` · ${allocation.transport_volunteer_name}`
+                : ""}
+            </span>
+          );
+        } else {
+          buttons.push(
+            <div key="transport-form" className="allocation-transport-form">
+              <label>
+                Available transport volunteer
+                <select
+                  value={selectedVolunteer[allocation.allocation_id] || ""}
+                  onChange={event => setSelectedVolunteer(previous => ({
+                    ...previous,
+                    [allocation.allocation_id]: event.target.value
+                  }))}
+                  disabled={assigningId === allocation.allocation_id}
+                >
+                  <option value="">Select a volunteer</option>
+                  {volunteers.map(volunteer => (
+                    <option key={volunteer.volunteer_id} value={volunteer.volunteer_id}>
+                      {volunteer.full_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Delivery instructions
+                <textarea
+                  rows="2"
+                  maxLength="1000"
+                  value={deliveryInstructions[allocation.allocation_id] || ""}
+                  onChange={event => setDeliveryInstructions(previous => ({
+                    ...previous,
+                    [allocation.allocation_id]: event.target.value
+                  }))}
+                  disabled={assigningId === allocation.allocation_id}
+                />
+              </label>
+              <button
+                type="button"
+                className="allocation-action approve"
+                disabled={
+                  assigningId === allocation.allocation_id
+                  || volunteers.length === 0
+                }
+                onClick={() => assignTransportVolunteer(allocation)}
+              >
+                {assigningId === allocation.allocation_id
+                  ? "Assigning…"
+                  : "Assign volunteer"}
+              </button>
+              {volunteers.length === 0 && (
+                <span className="allocation-muted">
+                  No available volunteers are listed for this destination area.
+                </span>
+              )}
+            </div>
+          );
+        }
+      }
 
       buttons.push(
         <button
@@ -855,9 +1028,29 @@ function Allocations() {
           className="allocation-action delivered"
           onClick={() => updateStatus(allocation, "delivered")}
         >
-          Mark Delivered
+          Verify Delivery
         </button>
       );
+      if (allocation.is_area_transfer) {
+        buttons.push(
+          <span key="transport-status" className="allocation-transport-status">
+            Transport: {displayLabel(allocation.transport_assignment_status || "unknown")}
+            {allocation.transport_volunteer_name
+              ? ` · ${allocation.transport_volunteer_name}`
+              : ""}
+          </span>
+        );
+        buttons.push(
+          <button
+            key="return-cancel"
+            type="button"
+            className="allocation-action cancel"
+            onClick={() => updateStatus(allocation, "cancelled")}
+          >
+            Cancel after return
+          </button>
+        );
+      }
 
     }
 
@@ -970,7 +1163,18 @@ function Allocations() {
 
     quantity: `${allocation.quantity_allocated} ${allocation.unit}`,
 
-    status: allocation.allocation_status,
+    status: allocation.is_area_transfer
+      && allocation.allocation_status === "approved"
+      && ["assigned", "in_progress"].includes(allocation.transport_assignment_status)
+      ? "Assigned"
+      : allocation.allocation_status === "pending"
+        ? "Pending approval"
+        : displayLabel(allocation.allocation_status),
+    transport: allocation.transport_assignment_status
+      ? `${displayLabel(allocation.transport_assignment_status)}${allocation.transport_volunteer_name
+        ? ` · ${allocation.transport_volunteer_name}`
+        : ""}`
+      : allocation.is_area_transfer ? "Not assigned" : "—",
 
     requestedBy: allocation.allocated_by_name || "—",
 
@@ -1027,6 +1231,11 @@ function Allocations() {
           status={row.status}
         />
       )
+    },
+
+    {
+      key: "transport",
+      label: "Transport task"
     },
 
     {
@@ -1164,7 +1373,7 @@ function Allocations() {
             1. Disaster
           </label>
 
-          <select
+          {isScoped && disasters.length === 1 ? (<span style={{ display: "block", padding: "10px 12px", background: "#eef5f1", border: "1px solid #cfe0d8", borderRadius: 3, color: "#183746", fontSize: 14 }}><strong>Your assigned disaster:</strong> {disasterLabel(disasters[0])}</span>) : (<select
             id="allocation-disaster"
             value={selectedDisasterId}
             onChange={handleDisasterChange}
@@ -1193,7 +1402,7 @@ function Allocations() {
 
             ))}
 
-          </select>
+          </select>)}
 
 
           {selectedDisasterId && (
@@ -1507,7 +1716,7 @@ function Allocations() {
                   {formData.area_id && formResources.length === 0 && (
 
                     <small className="allocation-hint">
-                      No resources are registered for this area.
+                      No resources are registered for this disaster and affected area.
                     </small>
 
                   )}

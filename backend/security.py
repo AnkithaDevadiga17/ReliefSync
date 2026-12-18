@@ -5,7 +5,7 @@ from config.db import get_db_connection
 import scope as scope_module
 ALL_ROLES = {"admin", "coordinator", "ngo", "volunteer"}
 OPERATORS = {"admin", "coordinator", "ngo"}
-MANAGERS = {"admin", "coordinator"}
+MANAGERS = {"admin", "coordinator", "ngo"}
 RESOURCE_MANAGERS = {"admin", "coordinator", "ngo"}
 VOLUNTEERS = {"volunteer"}
 
@@ -29,6 +29,11 @@ READ_OPERATORS = {
 }
 
 READ_VOLUNTEER = {"/api/volunteer/my-dashboard"}
+VOLUNTEER_READ_MODULES = {
+    "/api/disasters",
+    "/api/shelters",
+    "/api/resources",
+}
 ADMIN_ONLY = {"/api/users", "/api/db-test"}
 
 # Public APIs are deliberately limited to read-only public information,
@@ -36,6 +41,7 @@ ADMIN_ONLY = {"/api/users", "/api/db-test"}
 PUBLIC_ENDPOINTS = {
     ("/api/public/disasters", "GET"),
     ("/api/public/locations", "GET"),
+    ("/api/public/contact", "GET"),
     ("/api/public/donors/lookup", "GET"),
     ("/api/public/donations", "POST"),
     ("/api/logout", "POST"),
@@ -71,9 +77,26 @@ def allowed_roles(path, method):
     if path in ADMIN_ONLY or path.startswith("/api/users/"):
         return {"admin"}
 
+    # Module 15: admin notifications and the public contact settings.
+    if path_matches(path, "/api/notifications") or path_matches(path, "/api/settings"):
+        return {"admin"}
+
+    if path_matches(path, "/api/volunteer-verifications"):
+        if path == "/api/volunteer-verifications/exceptions" and method == "GET":
+            return {"admin"}
+        if (
+            path_matches(path, "/api/volunteer-verifications/my-notifications")
+            or path == "/api/volunteer-verifications/my-document"
+        ):
+            return VOLUNTEERS
+        return OPERATORS
+
     if method == "GET":
         if path in READ_ALL:
-            return ALL_ROLES
+            roles = {"admin", "coordinator", "ngo"}
+            if path in VOLUNTEER_READ_MODULES:
+                roles |= VOLUNTEERS
+            return roles
         if path in READ_VOLUNTEER:
             return VOLUNTEERS
         if path in READ_OPERATORS:
@@ -91,6 +114,14 @@ def allowed_roles(path, method):
         return RESOURCE_MANAGERS
     if method == "PUT" and path_matches(path, "/api/volunteer/my-assignments"):
         return VOLUNTEERS
+    # Phase 2: volunteers report occupancy; coordinators/admin review it.
+    if (
+        path_matches(path, "/api/volunteer/my-shelters")
+        or path_matches(path, "/api/volunteer/occupancy-reports")
+    ):
+        return VOLUNTEERS
+    if path_matches(path, "/api/occupancy-reports"):
+        return OPERATORS
     if path_matches(path, "/api/volunteers"):
         return MANAGERS
     if path_matches(path, "/api/volunteer-locations"):

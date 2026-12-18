@@ -32,6 +32,8 @@ const emptyAssignment = {
   volunteer_id: "",
   disaster_id: "",
   assigned_role: "",
+  shelter_id: "",
+  reporting_shift: "any",
   notes: ""
 };
 
@@ -82,11 +84,14 @@ function Volunteers() {
 
   const role = user?.role?.toLowerCase();
 
+  // Coordinators and NGOs only ever receive their assigned disasters.
+  const isScoped = ["coordinator", "ngo"].includes(role);
+
   const isAdmin = role === "admin";
 
   const isCoordinator = role === "coordinator";
 
-  const canManage = isAdmin || isCoordinator;
+  const canManage = isAdmin || isCoordinator || role === "ngo";
 
 
   // ----------------------------------------
@@ -103,18 +108,16 @@ function Volunteers() {
 
   const [locationSummary, setLocationSummary] = useState([]);
 
-  // Assignment form (disaster -> affected area -> volunteer)
-  const [formAreas, setFormAreas] = useState([]);
+  // Disaster-first monitoring and assignment workflow.
+  const [disasterAreas, setDisasterAreas] = useState([]);
+  const [selectedDisasterId, setSelectedDisasterId] = useState("");
 
+  // Assignment form options (disaster -> affected area -> volunteer).
+  const [formAreas, setFormAreas] = useState([]);
   const [areaVolunteers, setAreaVolunteers] = useState([]);
 
-
-  // ----------------------------------------
-  // LOCATION FILTER
-  // ----------------------------------------
-
-  const [selectedLocationId, setSelectedLocationId] =
-    useState(isCoordinator ? "" : "All");
+  // The affected area is selected only after a disaster is chosen.
+  const [selectedLocationId, setSelectedLocationId] = useState("");
 
 
   // ----------------------------------------
@@ -152,6 +155,9 @@ function Volunteers() {
 
   const [assignmentForm, setAssignmentForm] =
     useState(emptyAssignment);
+
+  // Open shelters of the chosen affected area (for occupancy-reporting duty).
+  const [areaShelters, setAreaShelters] = useState([]);
 
 
   // ----------------------------------------
@@ -228,29 +234,17 @@ function Volunteers() {
 
 
       setLocations(locationResponse.data || []);
-
       setDisasters(disasterResponse.data || []);
 
-
-      if (isCoordinator) {
-
-        // Coordinator chooses the area being monitored.
-        setSelectedLocationId("");
-
-        setVolunteers([]);
-
-        setAssignments([]);
-
-        setLocationSummary([]);
-
-      } else {
-
-        // Admin initially sees all locations.
-        setSelectedLocationId("All");
-
-        await loadScopeData("All");
-
-      }
+      // Do not load a location-wide volunteer list before a disaster is
+      // selected. The page now follows the same disaster-first workflow
+      // as the other disaster-related modules.
+      setSelectedDisasterId("");
+      setDisasterAreas([]);
+      setSelectedLocationId("");
+      setVolunteers([]);
+      setAssignments([]);
+      setLocationSummary([]);
 
     } catch (err) {
 
@@ -273,7 +267,46 @@ function Volunteers() {
 
 
   // ----------------------------------------
-  // CHANGE MONITORING LOCATION
+  // CHANGE DISASTER (FIRST FILTER)
+  // ----------------------------------------
+
+  const handleDisasterFilterChange = async (e) => {
+    const disasterId = e.target.value;
+
+    setSelectedDisasterId(disasterId);
+    setSelectedLocationId("");
+    setDisasterAreas([]);
+    setVolunteers([]);
+    setAssignments([]);
+    setLocationSummary([]);
+    setSearch("");
+    setAvailabilityFilter("All");
+    setAssignmentSearch("");
+    setAssignmentFilter("All");
+    setShowVolunteerForm(false);
+    setShowAssignmentForm(false);
+    setError("");
+    setNotice("");
+
+    if (!disasterId) return;
+
+    try {
+      setLoading(true);
+      const response = await apiRequest(
+        `/locations?disaster_id=${encodeURIComponent(disasterId)}`
+      );
+      setDisasterAreas(response.data || []);
+    } catch (err) {
+      setError(err.message || "Unable to load affected areas for this disaster.");
+      setDisasterAreas([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+
+  // ----------------------------------------
+  // CHANGE AFFECTED AREA (SECOND FILTER)
   // ----------------------------------------
 
   const handleLocationChange = async (e) => {
@@ -343,13 +376,8 @@ function Volunteers() {
   // ----------------------------------------
 
   const refreshCurrentView = async () => {
-
-    if (isCoordinator && !selectedLocationId) {
-      return;
-    }
-
+    if (!selectedDisasterId || !selectedLocationId) return;
     await loadScopeData(selectedLocationId);
-
   };
 
 
@@ -358,15 +386,14 @@ function Volunteers() {
   // ----------------------------------------
 
   const selectedLocation = locations.find(location =>
-
-    String(location.location_id) ===
-    String(selectedLocationId)
-
+    String(location.location_id) === String(selectedLocationId)
   );
 
+  const selectedDisaster = disasters.find(disaster =>
+    String(disaster.disaster_id) === String(selectedDisasterId)
+  );
 
-  const locationViewReady =
-    !isCoordinator || Boolean(selectedLocationId);
+  const locationViewReady = Boolean(selectedDisasterId && selectedLocationId);
 
 
   // ----------------------------------------
@@ -393,6 +420,11 @@ function Volunteers() {
     );
 
   }, [disasters]);
+
+  // One assigned disaster: open it straight away instead of asking the user to pick.
+  useEffect(() => {
+    if (isScoped && formDisasters.length === 1 && !selectedDisasterId) handleDisasterFilterChange({ target: { value: String(formDisasters[0].disaster_id) } });
+  }, [isScoped, formDisasters, selectedDisasterId]);
 
 
   // ----------------------------------------
@@ -640,13 +672,38 @@ function Volunteers() {
   // OPEN ASSIGNMENT FORM
   // ----------------------------------------
 
+  const loadAreaShelters = async (areaId) => {
+    if (!areaId) {
+      setAreaShelters([]);
+      return;
+    }
+    try {
+      const response = await apiRequest("/shelters");
+      setAreaShelters(
+        (response.data || []).filter(item =>
+          String(item.area_id) === String(areaId) &&
+          item.status !== "temporarily_closed"
+        )
+      );
+    } catch {
+      setAreaShelters([]);
+    }
+  };
+
   const handleAddAssignment = () => {
 
-    setAssignmentForm({ ...emptyAssignment });
+    // Carry the page's selected disaster and affected area into the form.
+    setAssignmentForm({
+      ...emptyAssignment,
+      disaster_id: selectedDisasterId,
+      location_id: selectedLocationId
+    });
 
-    setFormAreas([]);
+    setFormAreas(disasterAreas);
 
-    setAreaVolunteers([]);
+    setAreaVolunteers(volunteers);
+
+    loadAreaShelters(selectedLocationId);
 
     setError("");
 
@@ -674,11 +731,11 @@ function Volunteers() {
       [name]: value,
 
       ...(name === "disaster_id"
-        ? { location_id: "", volunteer_id: "" }
+        ? { location_id: "", volunteer_id: "", shelter_id: "" }
         : {}),
 
       ...(name === "location_id"
-        ? { volunteer_id: "" }
+        ? { volunteer_id: "", shelter_id: "" }
         : {})
 
     }));
@@ -692,6 +749,8 @@ function Volunteers() {
         setFormAreas([]);
 
         setAreaVolunteers([]);
+
+        setAreaShelters([]);
 
         if (value) {
 
@@ -709,6 +768,8 @@ function Volunteers() {
       if (name === "location_id") {
 
         setAreaVolunteers([]);
+
+        loadAreaShelters(value);
 
         if (value) {
 
@@ -777,7 +838,7 @@ function Volunteers() {
     if (!volunteer || !disaster) {
 
       setError(
-        "The selected volunteer must be based in an area affected by the selected disaster."
+        "The selected volunteer must be registered in the chosen affected area or one of its operational sites."
       );
 
       return;
@@ -795,7 +856,15 @@ function Volunteers() {
           body: JSON.stringify({
             volunteer_id: Number(assignmentForm.volunteer_id),
             disaster_id: Number(assignmentForm.disaster_id),
+            area_id: Number(assignmentForm.location_id),
             assigned_role: assignmentForm.assigned_role.trim(),
+            // Only sent for shelter occupancy-reporting duty.
+            shelter_id: assignmentForm.shelter_id
+              ? Number(assignmentForm.shelter_id)
+              : undefined,
+            reporting_shift: assignmentForm.shelter_id
+              ? assignmentForm.reporting_shift
+              : undefined,
             notes: assignmentForm.notes.trim() || null
           })
         }
@@ -1154,6 +1223,10 @@ function Volunteers() {
 
     role: assignment.assigned_role,
 
+    shelter: assignment.shelter_name
+      ? `${assignment.shelter_name} (${displayLabel(assignment.reporting_shift || "any")} shift)`
+      : "—",
+
     status: assignment.assignment_status,
 
     assignedBy: assignment.assigned_by_name || "—",
@@ -1176,6 +1249,8 @@ function Volunteers() {
     { key: "location", label: "Location" },
 
     { key: "role", label: "Assigned Role" },
+
+    { key: "shelter", label: "Reports for shelter" },
 
     {
       key: "status",
@@ -1306,8 +1381,8 @@ function Volunteers() {
         <SectionCard title="Access Restricted">
 
           <p>
-            Volunteer Management is available to administrators
-            and coordinators.
+            Volunteer Management is available to administrators,
+            coordinators, and approved NGOs.
           </p>
 
         </SectionCard>
@@ -1364,78 +1439,62 @@ function Volunteers() {
       )}
 
 
-      {/* LOCATION SELECTOR */}
+      {/* DISASTER-FIRST SCOPE SELECTOR */}
 
-      <SectionCard title="Select Volunteer Location">
+      <SectionCard title="Select Disaster and Affected Area">
+        <div className="volunteer-scope-grid">
+          <div className="volunteer-location-filter">
+            <label htmlFor="volunteer-disaster-filter">1. Select Disaster *</label>
+            {isScoped && formDisasters.length === 1 ? (<span style={{ display: "block", padding: "10px 12px", background: "#eef5f1", border: "1px solid #cfe0d8", borderRadius: 3, color: "#183746", fontSize: 14 }}><strong>Your assigned disaster:</strong> {`#${formDisasters[0].disaster_id} · ${formDisasters[0].disaster_type} — ${formDisasters[0].location_name || formDisasters[0].status}`}</span>) : (<select
+              id="volunteer-disaster-filter"
+              value={selectedDisasterId}
+              onChange={handleDisasterFilterChange}
+            >
+              <option value="">Select Disaster First</option>
+              {formDisasters.map(disaster => (
+                <option key={disaster.disaster_id} value={String(disaster.disaster_id)}>
+                  #{disaster.disaster_id} · {disaster.disaster_type} — {disaster.location_name || disaster.status}
+                </option>
+              ))}
+            </select>)}
+            <p>Choose the disaster before selecting an affected area.</p>
+          </div>
 
-        <div className="volunteer-location-filter">
-
-          <label htmlFor="volunteer-location-filter">
-            View volunteer records for
-          </label>
-
-          <select
-            id="volunteer-location-filter"
-            value={selectedLocationId}
-            onChange={handleLocationChange}
-          >
-
-            {isCoordinator ? (
-
-              <option value="">
-                Select the location you are monitoring
-              </option>
-
-            ) : (
-
-              <option value="All">
-                All Locations
-              </option>
-
+          <div className="volunteer-location-filter">
+            <label htmlFor="volunteer-area-filter">2. Select Affected Area *</label>
+            <select
+              id="volunteer-area-filter"
+              value={selectedLocationId}
+              onChange={handleLocationChange}
+              disabled={!selectedDisasterId}
+            >
+              <option value="">{selectedDisasterId ? "Select Affected Area" : "Select a disaster first"}</option>
+              {disasterAreas.map(area => (
+                <option key={area.location_id} value={String(area.location_id)}>
+                  {area.location_name}, {area.district}
+                </option>
+              ))}
+            </select>
+            <p>Only geographical areas linked to the selected disaster are shown.</p>
+            {selectedDisasterId && disasterAreas.length === 0 && (
+              <small className="volunteer-hint">No affected areas are linked to this disaster.</small>
             )}
-
-            {locations.map(location => (
-
-              <option
-                key={location.location_id}
-                value={String(location.location_id)}
-              >
-                {location.location_name}, {location.district}, {location.state}
-              </option>
-
-            ))}
-
-          </select>
-
-
-          {isCoordinator && (
-
-            <p>
-              Select the area where you are coordinating volunteer operations.
-            </p>
-
-          )}
-
+          </div>
         </div>
-
       </SectionCard>
 
 
-      {/* COORDINATOR EMPTY STATE */}
+      {/* GUIDE THE USER THROUGH DISASTER THEN AREA */}
 
-      {isCoordinator && !selectedLocationId && (
-
+      {!locationViewReady && (
         <div className="volunteer-empty">
-
-          <h3>Select a location to monitor</h3>
-
+          <h3>{!selectedDisasterId ? "Select a disaster to begin" : "Now select an affected area"}</h3>
           <p>
-            Choose a location above to view its volunteers,
-            availability and disaster assignments.
+            {!selectedDisasterId
+              ? "Choose a disaster first. ReliefSync will then display only the affected areas linked to it."
+              : "Choose one of this disaster's affected areas to view volunteers and assignments for that area."}
           </p>
-
         </div>
-
       )}
 
 
@@ -1446,30 +1505,15 @@ function Volunteers() {
         <>
 
           <div className="volunteer-current-location">
-
-            <span>
-              {selectedLocationId === "All"
-                ? "Showing combined volunteer information"
-                : "Currently monitoring"}
-            </span>
-
+            <span>Currently monitoring disaster</span>
             <strong>
-              {selectedLocationId === "All"
-                ? "All Locations"
-                : selectedLocation?.location_name || "Selected Location"}
+              {selectedDisaster?.disaster_type || "Selected Disaster"} · #{selectedDisasterId}
             </strong>
-
             {selectedLocation && (
-
               <small>
-                {[
-                  selectedLocation.district,
-                  selectedLocation.state
-                ].filter(Boolean).join(", ")}
+                Affected area: {selectedLocation.location_name}, {[selectedLocation.district, selectedLocation.state].filter(Boolean).join(", ")}
               </small>
-
             )}
-
           </div>
 
 
@@ -1593,7 +1637,7 @@ function Volunteers() {
 
 
                 <label>
-                  Location *
+                  Volunteer Home / Base Location *
 
                   <select
                     name="location_id"
@@ -1603,7 +1647,7 @@ function Volunteers() {
                   >
 
                     <option value="">
-                      Select Location
+                      Select Volunteer Home / Base Location
                     </option>
 
                     {locations.map(location => (
@@ -1939,6 +1983,61 @@ function Volunteers() {
                   />
 
                 </label>
+
+
+                <label>
+                  Shelter for occupancy reporting (optional)
+
+                  <select
+                    name="shelter_id"
+                    value={assignmentForm.shelter_id}
+                    onChange={handleAssignmentChange}
+                    disabled={!assignmentForm.location_id}
+                  >
+
+                    <option value="">
+                      Not a shelter reporting duty
+                    </option>
+
+                    {areaShelters.map(shelter => (
+
+                      <option
+                        key={shelter.shelter_id}
+                        value={String(shelter.shelter_id)}
+                      >
+                        {shelter.shelter_name} (capacity {shelter.capacity})
+                      </option>
+
+                    ))}
+
+                  </select>
+
+                  <small className="volunteer-hint">
+                    The volunteer will report this shelter's headcount, and you approve each report.
+                  </small>
+
+                </label>
+
+
+                {assignmentForm.shelter_id && (
+
+                  <label>
+                    Reporting shift
+
+                    <select
+                      name="reporting_shift"
+                      value={assignmentForm.reporting_shift}
+                      onChange={handleAssignmentChange}
+                    >
+                      <option value="any">Any shift</option>
+                      <option value="morning">Morning</option>
+                      <option value="afternoon">Afternoon</option>
+                      <option value="evening">Evening</option>
+                      <option value="night">Night</option>
+                    </select>
+                  </label>
+
+                )}
 
 
                 <label className="volunteer-full-width">

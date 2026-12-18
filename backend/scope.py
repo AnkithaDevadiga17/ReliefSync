@@ -103,10 +103,11 @@ ENTITY_PATHS = {
     "locations": ("location", None),
     "shelters": ("location", "SELECT location_id AS v FROM shelters WHERE shelter_id = %s"),
     "resources": ("location", "SELECT location_id AS v FROM resources WHERE resource_id = %s"),
-    "allocations": ("disaster", "SELECT disaster_id AS v FROM resource_allocations WHERE allocation_id = %s"),
+    "allocations": ("location", "SELECT COALESCE(dst.parent_location_id, dst.location_id, rl.parent_location_id, rl.location_id) AS v FROM resource_allocations a LEFT JOIN locations dst ON dst.location_id = a.destination_location_id LEFT JOIN resources r ON r.resource_id = a.resource_id LEFT JOIN locations rl ON rl.location_id = r.location_id WHERE a.allocation_id = %s"),
     "volunteers": ("location", "SELECT location_id AS v FROM volunteers WHERE volunteer_id = %s"),
-    "volunteer-assignments": ("disaster", "SELECT disaster_id AS v FROM volunteer_assignments WHERE assignment_id = %s"),
+    "volunteer-assignments": ("location", "SELECT COALESCE(vl.parent_location_id, vl.location_id, d.location_id) AS v FROM volunteer_assignments a LEFT JOIN volunteers v ON v.volunteer_id = a.volunteer_id LEFT JOIN locations vl ON vl.location_id = v.location_id LEFT JOIN disasters d ON d.disaster_id = a.disaster_id WHERE a.assignment_id = %s"),
     "donations": ("location", "SELECT location_id AS v FROM donations WHERE donation_id = %s"),
+    "occupancy-reports": ("location", "SELECT area_id AS v FROM shelter_occupancy_reports WHERE report_id = %s"),
 }
 
 BODY_LOOKUPS = {
@@ -114,6 +115,7 @@ BODY_LOOKUPS = {
     "volunteer_id": ("location", "SELECT location_id AS v FROM volunteers WHERE volunteer_id = %s"),
     "donation_id": ("location", "SELECT location_id AS v FROM donations WHERE donation_id = %s"),
     "destination_shelter_id": ("location", "SELECT location_id AS v FROM shelters WHERE shelter_id = %s"),
+    "shelter_id": ("location", "SELECT location_id AS v FROM shelters WHERE shelter_id = %s"),
 }
 
 BODY_DIRECT = {
@@ -155,8 +157,8 @@ def check_request(cursor, scope, method, path, args, body):
 
     # Structural actions stay with the admin.
     if parts[1:2] == ["disasters"]:
-        if method in ("POST", "DELETE"):
-            return "Only an administrator can create or delete disasters."
+        if method == "DELETE":
+            return "Only an administrator can delete disasters."
 
     if parts[1:2] == ["locations"] and method == "DELETE" and len(parts) >= 3 and parts[2].isdigit():
         if int(parts[2]) in scope.areas:

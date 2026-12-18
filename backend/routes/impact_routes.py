@@ -105,6 +105,17 @@ def build_summary(areas, latest):
     }
 
 
+def scoped_disaster_areas(cursor, disaster_id):
+    areas = disaster_areas(cursor, disaster_id)
+    current = scope.current()
+    if current is None:
+        return areas
+    return [
+        area for area in areas
+        if (disaster_id, area["location_id"]) in current.pairs
+    ]
+
+
 def parse_date(value):
     if not isinstance(value, str) or not value.strip():
         return None, "Statistics date is required."
@@ -240,7 +251,7 @@ def list_areas(disaster_id):
     def run(cursor):
         if not disaster_exists(cursor, disaster_id):
             return fail("Disaster not found.", 404)
-        return jsonify({"success": True, "data": disaster_areas(cursor, disaster_id)}), 200
+        return jsonify({"success": True, "data": scoped_disaster_areas(cursor, disaster_id)}), 200
 
     return with_connection(run)
 
@@ -255,8 +266,10 @@ def get_statistics(disaster_id):
         if not disaster_exists(cursor, disaster_id):
             return fail("Disaster not found.", 404)
 
-        areas = disaster_areas(cursor, disaster_id)
+        areas = scoped_disaster_areas(cursor, disaster_id)
         rows = disaster_rows(cursor, disaster_id)
+        allowed_ids = {area["location_id"] for area in areas}
+        rows = [row for row in rows if row["location_id"] in allowed_ids]
         latest = latest_per_area(rows)
 
         table = []
@@ -287,7 +300,7 @@ def get_area_statistics(disaster_id, location_id):
     def run(cursor):
         if not disaster_exists(cursor, disaster_id):
             return fail("Disaster not found.", 404)
-        if location_id not in {a["location_id"] for a in disaster_areas(cursor, disaster_id)}:
+        if location_id not in {a["location_id"] for a in scoped_disaster_areas(cursor, disaster_id)}:
             return fail("That area is not an affected area of this disaster.", 404)
         rows = disaster_rows(cursor, disaster_id, location_id)
         return jsonify({
@@ -308,7 +321,12 @@ def get_history(disaster_id):
     def run(cursor):
         if not disaster_exists(cursor, disaster_id):
             return fail("Disaster not found.", 404)
-        rows = disaster_rows(cursor, disaster_id)
+        areas = scoped_disaster_areas(cursor, disaster_id)
+        allowed_ids = {area["location_id"] for area in areas}
+        rows = [
+            row for row in disaster_rows(cursor, disaster_id)
+            if row["location_id"] in allowed_ids
+        ]
         return jsonify({"success": True, "count": len(rows), "data": rows}), 200
 
     return with_connection(run)
@@ -323,8 +341,10 @@ def get_summary(disaster_id):
     def run(cursor):
         if not disaster_exists(cursor, disaster_id):
             return fail("Disaster not found.", 404)
-        areas = disaster_areas(cursor, disaster_id)
-        latest = latest_per_area(disaster_rows(cursor, disaster_id))
+        areas = scoped_disaster_areas(cursor, disaster_id)
+        allowed_ids = {area["location_id"] for area in areas}
+        rows = [row for row in disaster_rows(cursor, disaster_id) if row["location_id"] in allowed_ids]
+        latest = latest_per_area(rows)
         return jsonify({"success": True, "summary": build_summary(areas, latest)}), 200
 
     return with_connection(run)

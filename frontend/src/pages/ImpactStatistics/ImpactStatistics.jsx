@@ -168,6 +168,9 @@ export default function ImpactStatistics() {
 
   const role = String(user?.role || "").toLowerCase();
 
+  // Coordinators and NGOs only ever receive their assigned disasters.
+  const isScoped = ["coordinator", "ngo"].includes(role);
+
   const isAdmin = role === "admin";
   const canAdd = role === "admin" || role === "coordinator" || role === "ngo";
 
@@ -240,6 +243,11 @@ export default function ImpactStatistics() {
     setNotice("");
     await loadDisaster(id);
   };
+
+  // One assigned disaster: open it straight away instead of asking the user to pick.
+  useEffect(() => {
+    if (isScoped && disasters.length === 1 && !disasterId) handleDisasterChange({ target: { value: String(disasters[0].disaster_id) } });
+  }, [isScoped, disasters, disasterId]);
 
 
   const visibleAreaRows = areaFilter
@@ -418,14 +426,14 @@ export default function ImpactStatistics() {
         <div className="impact-filters">
           <label>
             Disaster
-            <select className="impact-select" value={disasterId} onChange={handleDisasterChange} disabled={loading}>
+            {isScoped && disasters.length === 1 ? (<span style={{ display: "block", padding: "10px 12px", background: "#eef5f1", border: "1px solid #cfe0d8", borderRadius: 3, color: "#183746", fontSize: 14 }}><strong>Your assigned disaster:</strong> {`${disasters[0].disaster_type} (#${disasters[0].disaster_id}) — ${disasters[0].status}`}</span>) : (<select className="impact-select" value={disasterId} onChange={handleDisasterChange} disabled={loading}>
               <option value="">Select a disaster</option>
               {disasters.map(d => (
                 <option key={d.disaster_id} value={String(d.disaster_id)}>
                   {d.disaster_type} (#{d.disaster_id}) — {d.status}
                 </option>
               ))}
-            </select>
+            </select>)}
           </label>
 
           <label>

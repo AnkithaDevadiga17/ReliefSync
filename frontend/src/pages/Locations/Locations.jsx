@@ -78,9 +78,13 @@ function Locations() {
   const { user } = useAuth();
 
   const role = user?.role?.toLowerCase();
+  const isNgo = role === "ngo";
+
+  // Coordinators and NGOs only ever receive their assigned disasters.
+  const isScoped = ["coordinator", "ngo"].includes(role);
 
   const canManage =
-    role === "admin" || role === "coordinator";
+    role === "admin" || role === "coordinator" || isNgo;
 
 
   const [locations, setLocations] = useState([]);
@@ -286,6 +290,11 @@ function Locations() {
 
   };
 
+  // One assigned disaster: open it straight away instead of asking the user to pick.
+  useEffect(() => {
+    if (isScoped && disasters.length === 1 && !selectedDisasterId) handleDisasterSelect({ target: { value: String(disasters[0].disaster_id) } });
+  }, [isScoped, disasters, selectedDisasterId]);
+
 
   const handleAreaSelect = (areaId) => {
 
@@ -350,7 +359,17 @@ function Locations() {
 
     setEditingId(null);
 
-    setFormData({ ...emptyForm, disaster_ids: [] });
+    setFormData({
+      ...emptyForm,
+      ...(isNgo
+        ? {
+            category: "operational",
+            location_type: OPERATIONAL_TYPES[0],
+            parent_location_id: selectedAreaId
+          }
+        : {}),
+      disaster_ids: []
+    });
 
     setError("");
     setNotice("");
@@ -757,29 +776,34 @@ function Locations() {
             key: "actions",
             label: "Actions",
 
-            render: row => (
+            render: row => {
+              if (
+                isNgo &&
+                row.original.location_category !== "operational"
+              ) {
+                return null;
+              }
 
-              <div className="location-actions">
+              return (
+                <div className="location-actions">
+                  <button
+                    type="button"
+                    className="location-edit-button"
+                    onClick={() => handleEdit(row.original)}
+                  >
+                    Edit
+                  </button>
 
-                <button
-                  type="button"
-                  className="location-edit-button"
-                  onClick={() => handleEdit(row.original)}
-                >
-                  Edit
-                </button>
-
-                <button
-                  type="button"
-                  className="location-delete-button"
-                  onClick={() => handleDelete(row.original)}
-                >
-                  Delete
-                </button>
-
-              </div>
-
-            )
+                  <button
+                    type="button"
+                    className="location-delete-button"
+                    onClick={() => handleDelete(row.original)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              );
+            }
           }
         ]
       : [])
@@ -968,24 +992,30 @@ function Locations() {
             onSubmit={handleSubmit}
           >
 
-            <label className="full-width">
-              Location Category *
+            {isNgo ? (
+              <p className="full-width module-muted">
+                NGOs can manage operational locations within their assigned affected areas.
+              </p>
+            ) : (
+              <label className="full-width">
+                Location Category *
 
-              <select
-                name="category"
-                value={formData.category}
-                onChange={handleChange}
-                required
-              >
-                <option value="geographical">
-                  Geographical area (affected village, town, city, taluk)
-                </option>
+                <select
+                  name="category"
+                  value={formData.category}
+                  onChange={handleChange}
+                  required
+                >
+                  <option value="geographical">
+                    Geographical area (affected village, town, city, taluk)
+                  </option>
 
-                <option value="operational">
-                  Operational location (camp, shelter, home base, distribution point)
-                </option>
-              </select>
-            </label>
+                  <option value="operational">
+                    Operational location (camp, shelter, home base, distribution point)
+                  </option>
+                </select>
+              </label>
+            )}
 
 
             <label>
@@ -1243,7 +1273,7 @@ function Locations() {
             Select a disaster
           </div>
 
-          <select
+          {isScoped && disasters.length === 1 ? (<span style={{ display: "block", padding: "10px 12px", background: "#eef5f1", border: "1px solid #cfe0d8", borderRadius: 3, color: "#183746", fontSize: 14 }}><strong>Your assigned disaster:</strong> {disasterLabel(disasters[0])}</span>) : (<select
             className="loc-step-select"
             value={selectedDisasterId}
             onChange={handleDisasterSelect}
@@ -1258,7 +1288,7 @@ function Locations() {
                 {disasterLabel(disaster)}
               </option>
             ))}
-          </select>
+          </select>)}
 
         </div>
 

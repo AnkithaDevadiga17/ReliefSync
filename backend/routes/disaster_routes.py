@@ -12,8 +12,8 @@ from location_types import category_of
 
 disaster_bp = Blueprint("disasters", __name__)
 
-ALLOWED_ROLES = {"admin", "coordinator", "ngo", "volunteer"}
-MANAGER_ROLES = {"admin", "coordinator"}
+MANAGER_ROLES = {"admin", "coordinator", "ngo"}
+ALLOWED_ROLES = MANAGER_ROLES | {"volunteer"}
 
 SEVERITIES = {"low", "medium", "high", "critical"}
 
@@ -237,7 +237,7 @@ def get_disasters():
 
         with connection.cursor() as cursor:
 
-            cursor.execute("""
+            query = """
                 SELECT
                     d.disaster_id,
                     d.location_id,
@@ -265,10 +265,47 @@ def get_disasters():
                 LEFT JOIN users u
                     ON d.reported_by = u.user_id
 
-                ORDER BY d.reported_at DESC
-            """)
+            """
 
-            disasters = cursor.fetchall()
+            if str(session.get("role", "")).strip().lower() == "volunteer":
+                user_id = session.get("user_id")
+                cursor.execute("""
+                    SELECT v.volunteer_id
+                    FROM volunteers AS v
+                    LEFT JOIN users AS u
+                        ON u.user_id = %s
+                    WHERE v.user_id = %s
+                       OR (
+                           v.user_id IS NULL
+                           AND u.email IS NOT NULL
+                           AND LOWER(v.email) = LOWER(u.email)
+                       )
+                    ORDER BY
+                        CASE WHEN v.user_id = %s THEN 0 ELSE 1 END,
+                        v.registered_at DESC
+                    LIMIT 1
+                """, (user_id, user_id, user_id))
+                volunteer = cursor.fetchone()
+
+                if volunteer:
+                    query += """
+                        WHERE EXISTS (
+                            SELECT 1
+                            FROM volunteer_assignments AS va
+                            WHERE va.disaster_id = d.disaster_id
+                              AND va.volunteer_id = %s
+                        )
+                    """
+                    cursor.execute(
+                        query + " ORDER BY d.reported_at DESC",
+                        (volunteer["volunteer_id"],),
+                    )
+                    disasters = cursor.fetchall()
+                else:
+                    disasters = []
+            else:
+                cursor.execute(query + " ORDER BY d.reported_at DESC")
+                disasters = cursor.fetchall()
 
         disasters = scope.restrict(disasters, "disaster_id")
 
@@ -365,6 +402,18 @@ def create_disaster():
                 INSERT INTO disaster_areas (disaster_id, location_id)
                 VALUES (%s, %s)
             """, (disaster_id, disaster["location_id"]))
+
+            role = str(session.get("role", "")).lower()
+            if role in {"coordinator", "ngo"}:
+                from routes.workflow_routes import add_notification
+                add_notification(
+                    cursor,
+                    "new_disaster",
+                    f"New disaster report requires review: {disaster['disaster_type']}",
+                    f"Submitted for area #{disaster['location_id']}.",
+                    f"/disasters/{disaster_id}",
+                    disaster_id,
+                )
 
         connection.commit()
 

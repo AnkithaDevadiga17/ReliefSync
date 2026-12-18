@@ -5,6 +5,7 @@ import "leaflet/dist/leaflet.css";
 import { apiRequest } from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
 import "./Home.css";
+import AdminContactCard from "../../components/AdminContactCard";
 
 const ACTIVE_STATUSES = ["reported", "active", "monitoring"];
 
@@ -251,7 +252,9 @@ export default function Home() {
         <div className="public-cta-grid">
           <article><div>♡</div><h3>Would you like to donate?</h3><p>Support a currently affected location through a public donation. No account is required.</p><Link to="/donate" className="public-btn primary">Donate now</Link></article>
           <article><div>✚</div><h3>Interested in volunteering?</h3><p>Register your details and skills to become part of the ReliefSync volunteer network.</p><Link to="/register" className="public-btn light">Register as volunteer</Link></article>
+          <article><div>⚑</div><h3>Coordinating a disaster response?</h3><p>NGOs, panchayat heads and officials can apply with proof of their authority. The administrator verifies each application and assigns the disasters you may manage.</p><Link to="/register?type=coordinator" className="public-btn light">Apply as coordinator or NGO</Link></article>
         </div>
+        <AdminContactCard heading="Contact the administrator" />
       </section>
       <footer className="public-footer"><Link to="/" className="public-brand">Relief<span>Sync</span></Link><span>Intelligent Disaster Relief and Resource Coordination</span>{!isAuthenticated && <Link to="/login">Admin / Coordinator / Volunteer sign in</Link>}{isAuthenticated && <Link to="/dashboard">Open management dashboard</Link>}</footer>
     </div>

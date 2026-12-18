@@ -303,6 +303,8 @@ def get_shelters():
                         s.contact_person,
                         s.contact_phone,
                         s.status,
+                        s.occupancy_source,
+                        s.occupancy_verified_at,
                         s.created_at,
                         s.updated_at
 
@@ -662,6 +664,17 @@ def update_shelter(shelter_id):
                 UPDATE shelters
 
                 SET
+                    -- These two must come BEFORE occupied_count: MySQL applies
+                    -- SET clauses left to right, so occupied_count here still
+                    -- holds the old value and the comparison is meaningful.
+                    occupancy_source = CASE
+                        WHEN occupied_count <> %s THEN 'manual'
+                        ELSE occupancy_source
+                    END,
+                    occupancy_verified_at = CASE
+                        WHEN occupied_count <> %s THEN NULL
+                        ELSE occupancy_verified_at
+                    END,
                     location_id = %s,
                     shelter_name = %s,
                     address = %s,
@@ -673,6 +686,8 @@ def update_shelter(shelter_id):
 
                 WHERE shelter_id = %s
             """, (
+                values["occupied_count"],
+                values["occupied_count"],
                 values["location_id"],
                 values["shelter_name"],
                 values["address"],

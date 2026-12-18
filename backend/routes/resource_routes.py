@@ -4,7 +4,11 @@ from decimal import Decimal, InvalidOperation
 import pymysql
 from flask import Blueprint, jsonify, request, session
 
-from config.db import get_db_connection
+from config.db import (
+    get_db_connection,
+    is_retryable_transaction_error,
+    use_read_committed_transaction,
+)
 
 
 import scope
@@ -109,6 +113,40 @@ def location_exists(cursor, location_id):
     return cursor.fetchone() is not None
 
 
+def location_belongs_to_disaster(cursor, location_id, disaster_id):
+
+    cursor.execute("""
+        SELECT 1
+        FROM disaster_areas
+        WHERE disaster_id = %s AND location_id = %s
+    """, (disaster_id, location_id))
+
+    return cursor.fetchone() is not None
+
+
+def validate_resource_disaster(cursor, data, location_id):
+
+    disaster_id = data.get("disaster_id")
+    if disaster_id in (None, ""):
+        if str(session.get("role", "")).strip().lower() in {
+            "coordinator", "ngo"
+        }:
+            return None, "Select a disaster before adding or updating resources."
+        return None, None
+
+    try:
+        disaster_id = int(disaster_id)
+        if disaster_id <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return None, "Please select a valid disaster."
+
+    if not location_belongs_to_disaster(cursor, location_id, disaster_id):
+        return None, "Select an affected area linked to the selected disaster."
+
+    return disaster_id, None
+
+
 # --------------------------------------------------
 # FIND VOLUNTEER'S LOCATION
 # --------------------------------------------------
@@ -158,7 +196,7 @@ def get_volunteer_location(cursor, user_id):
 # LOCATION-WISE INVENTORY SUMMARY
 # --------------------------------------------------
 
-def get_location_summary(cursor, location_id=None):
+def get_location_summary(cursor, location_id=None, disaster_id=None):
 
     query = """
         SELECT
@@ -201,9 +239,21 @@ def get_location_summary(cursor, location_id=None):
 
     parameters = []
 
+    filters = []
     if location_id is not None:
-        query += " WHERE l.location_id = %s"
+        filters.append("l.location_id = %s")
         parameters.append(location_id)
+    if disaster_id is not None:
+        filters.append("""
+            l.location_id IN (
+                SELECT location_id
+                FROM disaster_areas
+                WHERE disaster_id = %s
+            )
+        """)
+        parameters.append(disaster_id)
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
 
     query += """
         GROUP BY
@@ -222,8 +272,8 @@ def get_location_summary(cursor, location_id=None):
 
 # --------------------------------------------------
 # GET RESOURCES
-# Admin / NGO: All locations or selected location
-# Coordinator: Must select a monitoring location
+# Admin: All locations or a selected disaster
+# Coordinator / NGO: Only an assigned disaster
 # Volunteer: Automatically restricted to own location
 # --------------------------------------------------
 
@@ -241,14 +291,35 @@ def get_resources():
         user_id = session.get("user_id")
 
         requested_location = request.args.get("location_id")
+        requested_disaster = request.args.get("disaster_id")
 
         connection = get_db_connection()
 
         assigned_location = None
         assigned_location_id = None
         selected_location_id = None
+        selected_disaster_id = None
 
         with connection.cursor() as cursor:
+
+            if requested_disaster is not None:
+                try:
+                    selected_disaster_id = int(requested_disaster)
+                except ValueError:
+                    return jsonify({
+                        "success": False,
+                        "message": "Invalid disaster selection."
+                    }), 400
+
+                cursor.execute(
+                    "SELECT disaster_id FROM disasters WHERE disaster_id = %s",
+                    (selected_disaster_id,)
+                )
+                if not cursor.fetchone():
+                    return jsonify({
+                        "success": False,
+                        "message": "Selected disaster does not exist."
+                    }), 404
 
             # Volunteers cannot choose another location.
             if role == "volunteer":
@@ -273,8 +344,8 @@ def get_resources():
 
                 selected_location_id = assigned_location_id
 
-            # Coordinators must select a monitoring location.
-            elif role == "coordinator":
+            # Scoped users must select a disaster assigned to them.
+            elif role in {"coordinator", "ngo"}:
 
                 if requested_location:
 
@@ -296,8 +367,8 @@ def get_resources():
                             "message": "Selected location does not exist."
                         }), 404
 
-            # Admin and NGO can view all or a selected location.
-            elif role in {"admin", "ngo"}:
+            # Admin can view all or a selected location.
+            elif role == "admin":
 
                 if requested_location:
 
@@ -318,6 +389,21 @@ def get_resources():
                             "success": False,
                             "message": "Selected location does not exist."
                         }), 404
+
+            if (
+                selected_disaster_id is not None
+                and selected_location_id is not None
+            ):
+                cursor.execute("""
+                    SELECT 1
+                    FROM disaster_areas
+                    WHERE disaster_id = %s AND location_id = %s
+                """, (selected_disaster_id, selected_location_id))
+                if not cursor.fetchone():
+                    return jsonify({
+                        "success": False,
+                        "message": "Selected location is not an affected area of this disaster."
+                    }), 400
 
             # Build resource query.
             query = """
@@ -349,47 +435,67 @@ def get_resources():
 
             parameters = []
 
+            # Scoped users without a selected disaster see no inventory.
+            if role in {"coordinator", "ngo"} and selected_disaster_id is None:
+
+                resources = []
+
             # Volunteer without a registered location sees no inventory.
-            if role == "volunteer" and selected_location_id is None:
+            elif role == "volunteer" and selected_location_id is None:
 
                 resources = []
 
             else:
 
-                # Coordinator without a selected area sees no inventory.
-                if role == "coordinator" and selected_location_id is None:
+                if selected_location_id is not None:
 
-                    resources = []
+                    query += " WHERE r.location_id = %s"
+                    parameters.append(selected_location_id)
 
-                else:
+                if selected_disaster_id is not None:
+                    query += (
+                        " AND " if " WHERE " in query else " WHERE "
+                    )
+                    query += """
+                        EXISTS (
+                            SELECT 1
+                            FROM disaster_areas da
+                            WHERE da.disaster_id = %s
+                              AND da.location_id = r.location_id
+                        )
+                    """
+                    parameters.append(selected_disaster_id)
 
-                    if selected_location_id is not None:
+                query += " ORDER BY r.updated_at DESC"
 
-                        query += " WHERE r.location_id = %s"
-                        parameters.append(selected_location_id)
+                cursor.execute(query, tuple(parameters))
 
-                    query += " ORDER BY r.updated_at DESC"
-
-                    cursor.execute(query, tuple(parameters))
-
-                    resources = cursor.fetchall()
+                resources = cursor.fetchall()
 
 
-            # Admin and NGO receive the full location overview.
-            if role in {"admin", "ngo"}:
+            # Admin receives the full overview unless a disaster is selected.
+            if role == "admin" and selected_disaster_id is None:
 
                 location_summary = get_location_summary(cursor)
+
+            elif role in {"coordinator", "ngo"} and selected_disaster_id is None:
+
+                location_summary = []
 
             elif selected_location_id is not None:
 
                 location_summary = get_location_summary(
                     cursor,
-                    selected_location_id
+                    selected_location_id,
+                    selected_disaster_id
                 )
 
             else:
 
-                location_summary = []
+                location_summary = get_location_summary(
+                    cursor,
+                    disaster_id=selected_disaster_id
+                )
 
 
         resources = scope.restrict(resources, "location_id")
@@ -405,10 +511,14 @@ def get_resources():
                 "assigned_location": assigned_location,
                 "assigned_location_id": assigned_location_id,
                 "selected_location_id": selected_location_id,
+                "selected_disaster_id": selected_disaster_id,
                 "requires_location_selection": (
-                    role == "coordinator"
-                    and selected_location_id is None
-                )
+                    False
+                ),
+                "requires_disaster_selection": (
+                    role in {"coordinator", "ngo"}
+                    and selected_disaster_id is None
+                ),
             }
         }), 200
 
@@ -479,11 +589,28 @@ def add_resource():
 
         with connection.cursor() as cursor:
 
-            if not location_exists(cursor, values["location_id"]):
+            cursor.execute("""
+                SELECT location_id
+                FROM locations
+                WHERE location_id = %s
+                FOR UPDATE
+            """, (values["location_id"],))
+            if not cursor.fetchone():
                 return jsonify({
                     "success": False,
                     "message": "Selected location does not exist."
                 }), 404
+
+            _, disaster_error = validate_resource_disaster(
+                cursor,
+                data,
+                values["location_id"]
+            )
+            if disaster_error:
+                return jsonify({
+                    "success": False,
+                    "message": disaster_error
+                }), 400
 
             cursor.execute("""
                 INSERT INTO resources (
@@ -565,6 +692,7 @@ def update_resource(resource_id):
     try:
 
         connection = get_db_connection()
+        use_read_committed_transaction(connection)
 
         with connection.cursor() as cursor:
 
@@ -597,6 +725,56 @@ def update_resource(resource_id):
                     "message": "Selected location does not exist."
                 }), 404
 
+            _, disaster_error = validate_resource_disaster(
+                cursor,
+                data,
+                values["location_id"]
+            )
+            if disaster_error:
+                return jsonify({
+                    "success": False,
+                    "message": disaster_error
+                }), 400
+
+            cursor.execute("""
+                SELECT
+                    COALESCE(SUM(
+                        CASE WHEN source_stock_moved = 0
+                             THEN quantity_allocated ELSE 0 END
+                    ), 0) AS reserved_quantity,
+                    COUNT(*) AS active_allocation_count
+                FROM resource_allocations
+                WHERE resource_id = %s
+                  AND allocation_status IN ('pending', 'approved', 'dispatched')
+            """, (resource_id,))
+            commitments = cursor.fetchone()
+            reserved_quantity = Decimal(str(commitments["reserved_quantity"] or 0))
+            if values["quantity_available"] < (
+                reserved_quantity + values["minimum_stock"]
+            ):
+                return jsonify({
+                    "success": False,
+                    "message": (
+                        "Available quantity cannot be reduced below active "
+                        "reservations plus the minimum stock reserve."
+                    ),
+                }), 409
+
+            identity_changed = any((
+                values["location_id"] != existing["location_id"],
+                values["resource_name"] != existing["resource_name"],
+                values["category"] != existing["category"],
+                values["unit"] != existing["unit"],
+            ))
+            if identity_changed and commitments["active_allocation_count"]:
+                return jsonify({
+                    "success": False,
+                    "message": (
+                        "Resource location, name, category, or unit cannot be "
+                        "changed while allocations are active."
+                    ),
+                }), 409
+
             cursor.execute("""
                 UPDATE resources
                 SET
@@ -626,10 +804,18 @@ def update_resource(resource_id):
             "resource_id": resource_id
         }), 200
 
-    except Exception:
+    except Exception as error:
 
         if connection:
             connection.rollback()
+        if is_retryable_transaction_error(error):
+            logging.warning(
+                "Resource update transaction conflicted; request may be retried."
+            )
+            return jsonify({
+                "success": False,
+                "message": "A concurrent inventory update rolled back this request. Please retry.",
+            }), 409
 
         logging.exception("Could not update resource")
 
@@ -659,6 +845,7 @@ def delete_resource(resource_id):
     try:
 
         connection = get_db_connection()
+        use_read_committed_transaction(connection)
 
         with connection.cursor() as cursor:
 
@@ -675,6 +862,22 @@ def delete_resource(resource_id):
                     "success": False,
                     "message": "Resource not found."
                 }), 404
+
+            cursor.execute("""
+                SELECT COUNT(*) AS active_count
+                FROM resource_allocations
+                WHERE resource_id = %s
+                  AND allocation_status IN ('pending', 'approved', 'dispatched')
+            """, (resource_id,))
+            active = cursor.fetchone()
+            if int(active["active_count"]) > 0:
+                connection.rollback()
+                return jsonify({
+                    "success": False,
+                    "message": (
+                        "This resource has active allocations and cannot be deleted."
+                    ),
+                }), 409
 
             cursor.execute("""
                 DELETE FROM resources
@@ -702,10 +905,18 @@ def delete_resource(resource_id):
             )
         }), 409
 
-    except Exception:
+    except Exception as error:
 
         if connection:
             connection.rollback()
+        if is_retryable_transaction_error(error):
+            logging.warning(
+                "Resource deletion transaction conflicted; request may be retried."
+            )
+            return jsonify({
+                "success": False,
+                "message": "A concurrent inventory update rolled back this request. Please retry.",
+            }), 409
 
         logging.exception("Could not delete resource")
 
